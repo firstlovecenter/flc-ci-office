@@ -75,6 +75,9 @@ export default function NewTransactionForm({
     const [transactionDate, setTransactionDate] = useState(new Date().toISOString().split('T')[0]);
     const [error, setError] = useState('');
     const [loading, setLoading] = useState(false);
+    // Stable per-mount idempotency key: a retry of the same form submission
+    // hits the server upsert instead of creating a duplicate entry.
+    const [clientTransactionId] = useState(() => crypto.randomUUID());
     const [organisationBalance, setOrganisationBalance] = useState<string | null>(null);
     const [organisationAvailableBalance, setOrganisationAvailableBalance] = useState<string | null>(null);
     const [organisationPendingTotal, setOrganisationPendingTotal] = useState<string | null>(null);
@@ -171,6 +174,7 @@ export default function NewTransactionForm({
                     amount: parseFloat(amount),
                     description: finalDescription,
                     organisationId,
+                    clientTransactionId,
                     // Only send date for backdated submissions. When the date
                     // equals today, omit it so the server timestamps with now().
                     date: transactionDate && transactionDate !== new Date().toISOString().split('T')[0]

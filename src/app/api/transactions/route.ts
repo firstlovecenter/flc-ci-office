@@ -57,6 +57,11 @@ export async function GET(request: Request) {
     const pageNum = Math.max(1, Number(pageParam) || 1);
     const pageSize = Math.min(Math.max(Number(searchParams.get('pageSize')) || 50, 1), 200);
     const skip = (pageNum - 1) * pageSize;
+    // Export mode: returns all matching approved rows with no row-count cap.
+    // Only admins may use this; leaders are already gated by scoped org access
+    // but the flag is refused for them as a belt-and-braces guard.
+    const ADMIN_ROLES = ['SUPERADMIN', 'DENOMINATION_ADMIN', 'OVERSIGHT_ADMIN', 'CAMPUS_ADMIN'];
+    const isExport = searchParams.get('export') === 'true' && ADMIN_ROLES.includes(session.user.role);
 
     try {
         const whereClause: any = {};
@@ -218,8 +223,9 @@ export async function GET(request: Request) {
                 { id: 'desc' },
             ],
             skip: paginate ? skip : 0,
-            // Unpaginated callers keep the historical 500-row cap.
-            take: paginate ? pageSize : 500,
+            // Export mode (admin-only) lifts the cap. Unpaginated callers keep
+            // the historical 500-row cap so the approvals page stays fast.
+            take: isExport ? undefined : (paginate ? pageSize : 500),
         });
 
         /**
@@ -327,7 +333,7 @@ export async function POST(request: Request) {
 
     try {
         const body = await request.json();
-        const { type, amount, description, organisationId, date } = body;
+        const { type, amount, description, organisationId, date, clientTransactionId } = body;
         
         // If a custom date is provided, compute week number from that date
         // Otherwise use current week
@@ -343,6 +349,41 @@ export async function POST(request: Request) {
             const weekInfo = getCurrentWeek();
             weekNumber = weekInfo.weekNumber;
             year = weekInfo.year;
+        }
+
+        // Validate clientTransactionId format before hitting the DB.
+        const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+        if (clientTransactionId && !UUID_RE.test(String(clientTransactionId))) {
+            return NextResponse.json({ error: 'Invalid clientTransactionId' }, { status: 400 });
+        }
+
+        // Early-return for idempotent retries — before any validation so a
+        // successful first request is never re-blocked by a re-submitted
+        // balance/window check, and so the audit log and SMS fire only once.
+        if (clientTransactionId) {
+            const existing = await prisma.transaction.findUnique({
+                where: { clientTransactionId },
+                include: { organisation: true, currency: true },
+            });
+            if (existing) {
+                let newBalance: string | undefined;
+                let balanceCurrency: { code: string; symbol: string } | undefined;
+                try {
+                    const bal = await getOrganisationApprovedBalance(existing.organisationId);
+                    newBalance = moneyToString(bal);
+                    const org = await prisma.organisation.findUnique({
+                        where: { id: existing.organisationId },
+                        include: { organisationBaseCurrency: { include: { currency: true } } },
+                    });
+                    if (org?.organisationBaseCurrency?.currency) {
+                        balanceCurrency = {
+                            code: org.organisationBaseCurrency.currency.code,
+                            symbol: org.organisationBaseCurrency.currency.symbol,
+                        };
+                    }
+                } catch { /* balance lookup is best-effort */ }
+                return NextResponse.json({ ...existing, newBalance, currency: balanceCurrency });
+            }
         }
 
         // Validate that the user can create transaction for this organisation
@@ -470,30 +511,38 @@ export async function POST(request: Request) {
             }
         }
 
-        const transaction = await prisma.transaction.create({
-            data: {
-                id: crypto.randomUUID(),
-                type,
-                amount: amountToPersist,
-                currencyId: ghs.id,
-                exchangeRate: null,
-                amountInBase,
-                description,
-                organisationId,
-                userId: session.user.id,
-                weekNumber,
-                year,
-                locked: false,
-                ...(transactionDate ? { createdAt: transactionDate } : {}),
-                updatedAt: new Date(),
-                status: needsApproval ? 'PENDING' : 'APPROVED',
-                approvedBy: needsApproval ? null : session.user.id,
-                approvedAt: needsApproval ? null : new Date(),
-            },
-            include: { organisation: true,
-                currency: true,
-            },
-        });
+        const createData = {
+            id: crypto.randomUUID(),
+            type,
+            amount: amountToPersist,
+            currencyId: ghs.id,
+            exchangeRate: null,
+            amountInBase,
+            description,
+            organisationId,
+            userId: session.user.id,
+            weekNumber,
+            year,
+            locked: false,
+            ...(transactionDate ? { createdAt: transactionDate } : {}),
+            updatedAt: new Date(),
+            status: (needsApproval ? 'PENDING' : 'APPROVED') as 'PENDING' | 'APPROVED',
+            approvedBy: needsApproval ? null : session.user.id,
+            approvedAt: needsApproval ? null : new Date(),
+            ...(clientTransactionId ? { clientTransactionId } : {}),
+        };
+
+        const transaction = await (clientTransactionId
+            ? prisma.transaction.upsert({
+                where: { clientTransactionId },
+                update: {},
+                create: createData,
+                include: { organisation: true, currency: true },
+            })
+            : prisma.transaction.create({
+                data: createData,
+                include: { organisation: true, currency: true },
+            }));
 
         // Create Audit Log
         await prisma.auditLog.create({

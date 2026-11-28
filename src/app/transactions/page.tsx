@@ -2,7 +2,7 @@
 
 import { useState, useEffect, Suspense, useMemo } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
-import { Plus, Pencil, Trash2, Paperclip, Receipt, TrendingUp, Wallet, ArrowLeftRight, ChevronLeft, ChevronRight } from 'lucide-react';
+import { Plus, Pencil, Trash2, Paperclip, Receipt, TrendingUp, Wallet, ArrowLeftRight, ChevronLeft, ChevronRight, Download } from 'lucide-react';
 import { useSession } from 'next-auth/react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -21,6 +21,7 @@ import { FilterPills, ListSkeleton, ListToolbar } from '@/components/ui/list-too
 import { useUrlState } from '@/hooks/useUrlState';
 import { useWithdrawalEligibility } from '@/hooks/useWithdrawalEligibility';
 import { canCancelRequest, displayStatus } from '@/lib/cancel-request';
+import { buildStatementCsv, csvDate } from '@/lib/csv';
 import EditTransactionDialog from '@/components/EditTransactionDialog';
 import NewTransactionDialog from '@/components/NewTransactionDialog';
 import ReceiptUpload from '@/components/ReceiptUpload';
@@ -191,6 +192,50 @@ function TransactionsPageContent() {
 
     const openTx = transactions.find(t => t.id === openId) ?? null;
 
+    const [exporting, setExporting] = useState(false);
+    const exportCsv = async () => {
+        setExporting(true);
+        try {
+            const params = new URLSearchParams({ status: 'APPROVED', export: 'true' });
+            if (deptParam) params.set('organisationId', deptParam);
+            if (typeFilter !== 'ALL') params.set('type', typeFilter);
+            if (debouncedSearch.trim()) params.set('search', debouncedSearch.trim());
+            const r = await fetch(`/api/transactions?${params}`, { cache: 'no-store' });
+            if (!r.ok) throw new Error('Export failed');
+            const data = await r.json();
+            const rows: TransactionWithDetails[] = Array.isArray(data) ? data : (data.items ?? []);
+            // Oldest first so the running balance accumulates forward.
+            const sorted = [...rows].sort((a, b) => +new Date(a.createdAt) - +new Date(b.createdAt));
+            const csv = buildStatementCsv({
+                entries: sorted.map(tx => ({
+                    date: csvDate(tx.createdAt),
+                    description: tx.description,
+                    organisationName: tx.organisation.name,
+                    amount: Number(tx.amountInBase ?? tx.amount),
+                    type: tx.type,
+                })),
+                openingBalance: 0,
+                currencyCode: baseCurrency.code,
+                accountLabel: organisation?.name ?? 'Account',
+            });
+            const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            const dateStamp = new Date().toISOString().split('T')[0];
+            const accountSlug = organisation?.name
+                ? organisation.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '')
+                : 'transactions';
+            a.download = `${accountSlug}-${dateStamp}.csv`;
+            a.click();
+            setTimeout(() => URL.revokeObjectURL(url), 100);
+        } catch {
+            toast.error('Export failed — try again');
+        } finally {
+            setExporting(false);
+        }
+    };
+
     const balance = Number(summary.balance);
     const balanceColor = balance < 0 ? 'text-destructive' : balance < 5000 ? 'text-warning' : 'text-success';
     const fmtAmt = (tx: TransactionWithDetails) => formatCurrency(Number(tx.amountInBase || tx.amount), baseCurrency.code, baseCurrency.symbol);
@@ -257,6 +302,12 @@ function TransactionsPageContent() {
                     placeholder="Search descriptions"
                     count={loading ? null : totalCount}
                     countLabel={totalCount === 1 ? 'entry' : 'entries'}
+                    actions={
+                        <Button variant="outline" size="sm" className="rounded-full" disabled={exporting || loading} onClick={exportCsv}>
+                            <Download className="mr-1.5 h-3.5 w-3.5" />
+                            {exporting ? 'Exporting…' : 'Export CSV'}
+                        </Button>
+                    }
                 />
             </div>
 
@@ -420,6 +471,7 @@ function TransactionsPageContent() {
                     const canUpload = tx.status === 'APPROVED' && !tx.receiptWaived && (isOwner || canUploadReceiptAsAdmin);
                     // Only the approving admin (not the requester) may waive the receipt requirement.
                     const canWaive = tx.status === 'APPROVED' && !hasReceipt && !tx.receiptWaived && canUploadReceiptAsAdmin;
+                    const balanceAfter = runningBalanceMeaningful ? runningBalanceById.get(tx.id) : undefined;
                     return (
                         <>
                             <div className="rounded-2xl bg-secondary/60 p-4">
@@ -427,6 +479,11 @@ function TransactionsPageContent() {
                                 <p className={cn('text-2xl font-semibold tabular-nums tracking-tight', tx.type === 'INCOME' ? 'text-success' : 'text-foreground')}>
                                     {tx.type === 'INCOME' ? '+' : '−'}{fmtAmt(tx)}
                                 </p>
+                                {balanceAfter !== undefined && (
+                                    <p className={cn('mt-1 text-sm font-medium tabular-nums', balanceAfter >= 0 ? 'text-success' : 'text-destructive')}>
+                                        Balance after: {formatCurrency(balanceAfter, baseCurrency.code, baseCurrency.symbol)}
+                                    </p>
+                                )}
                                 {canCancelRequest(tx, session?.user?.id) && (
                                     <p className="mt-1 text-xs text-muted-foreground">You can cancel this request until a manager approves or declines it.</p>
                                 )}
