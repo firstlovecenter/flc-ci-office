@@ -1,7 +1,6 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { getServerSession } from 'next-auth';
-import { authOptions } from '@/lib/auth';
+import { getApiSession } from '@/lib/auth';
 import { hasOrganisationAccess } from '@/lib/organisations';
 import { canReopenAccount } from '@/lib/roles';
 import { isBankAccount } from '@/lib/org-model';
@@ -24,7 +23,7 @@ export async function POST(
     request: Request,
     context: { params: Promise<{ id: string }> }
 ) {
-    const session = await getServerSession(authOptions);
+    const session = await getApiSession();
 
     if (!session) {
         return new NextResponse('Unauthorized', { status: 401 });

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getServerSession, type Session } from 'next-auth';
-import { authOptions } from '@/lib/auth';
+import { type Session } from 'next-auth';
+import { getApiSession } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 import { createAuditLog } from '@/lib/audit';
 import { canEditAnyCampusExpenseWindow, canEditExpenseWindow } from '@/lib/roles';
@@ -73,7 +73,7 @@ const unauthenticated = () => NextResponse.json({ error: 'Authentication require
  * admin gets every active campus and `canChooseCampus`, which shows the picker.
  */
 export async function GET() {
-    const session = await getServerSession(authOptions);
+    const session = await getApiSession();
     if (!session?.user) return unauthenticated();
     const role = session.user.role;
 
@@ -99,7 +99,7 @@ export async function GET() {
  * campus, whatever it names.
  */
 export async function PUT(request: NextRequest) {
-    const session = await getServerSession(authOptions);
+    const session = await getApiSession();
     if (!session?.user) return unauthenticated();
 
     let body: Record<string, unknown>;
