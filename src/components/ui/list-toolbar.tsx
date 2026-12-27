@@ -72,7 +72,7 @@ export function FilterPills({ options, value, onChange, label = 'Filter' }: {
     label?: string;
 }) {
     return (
-        <div role="tablist" aria-label={label} className="flex flex-wrap gap-1.5">
+        <div role="tablist" aria-label={label} className="no-scrollbar -mx-4 flex flex-nowrap gap-1.5 overflow-x-auto px-4 pb-0.5 sm:mx-0 sm:flex-wrap sm:overflow-visible sm:px-0 sm:pb-0">
             {options.map(o => {
                 const active = o.value === value;
                 return (
@@ -83,7 +83,7 @@ export function FilterPills({ options, value, onChange, label = 'Filter' }: {
                         aria-selected={active}
                         onClick={() => onChange(o.value)}
                         className={cn(
-                            'inline-flex h-9 items-center gap-1.5 rounded-full border px-3.5 text-xs font-medium transition-colors',
+                            'inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border px-3.5 text-xs font-medium transition-all active:scale-[0.97]',
                             active
                                 ? 'border-foreground bg-foreground text-background'
                                 : 'border-border bg-card text-muted-foreground shadow-xs hover:border-foreground/30 hover:text-foreground',

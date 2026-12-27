@@ -5,7 +5,7 @@ import { formatMoney } from '@/lib/format-money';
 import {
     TrendingUp, TrendingDown, Wallet, PlusCircle, Receipt, Building2,
     Users, Coins, Clock, ChevronRight, ChevronLeft,
-    ShieldCheck, AlertCircle,
+    ShieldCheck, AlertCircle, BarChart2, ClipboardList,
 } from 'lucide-react';
 import { useSession } from 'next-auth/react';
 import { useRouter } from 'next/navigation';
@@ -20,6 +20,8 @@ import { useColorMode } from '@/app/providers';
 import { getExpenseWindowStatus, getMsUntilExpenseWindowOpens } from '@/lib/expense-window';
 import { useWithdrawalEligibility } from '@/hooks/useWithdrawalEligibility';
 import { useExpenseWindow } from '@/hooks/useExpenseWindow';
+import { usePermissions } from '@/hooks/usePermissions';
+import { toast } from '@/lib/toast';
 import PageHeader from '@/components/ui/PageHeader';
 import { AttentionBoard } from '@/components/AttentionBoard';
 
@@ -80,13 +82,14 @@ function MinimalStatCard({ title, amount, icon: Icon, color, isBlinking, onClick
     );
 }
 
-function RegularStatCard({ title, amount, icon: Icon, color, currencySymbol, isBlinking }: {
+function RegularStatCard({ title, amount, icon: Icon, color, currencySymbol, isBlinking, hero }: {
     title: string;
     amount: number | string;
     icon: React.ElementType;
     color: string;
     currencySymbol?: string;
     isBlinking?: boolean;
+    hero?: boolean;
 }) {
     const animated = useAnimatedValue(Number(amount) || 0);
     const display = currencySymbol
@@ -94,32 +97,39 @@ function RegularStatCard({ title, amount, icon: Icon, color, currencySymbol, isB
         : Math.round(animated).toLocaleString('en-US');
     return (
         <div className={cn(
-            'relative p-5 sm:p-6 h-full rounded-[14px] bg-card border border-border',
-            'flex items-center justify-between gap-4 transition-all duration-200 hover:-translate-y-0.5',
+            'relative h-full rounded-[14px] bg-card border border-border',
+            hero ? 'p-4 sm:p-6' : 'p-3.5 sm:p-6',
+            'flex items-center justify-between gap-2.5 sm:gap-4 transition-all duration-200 hover:-translate-y-0.5',
             isBlinking && 'ring-2 ring-destructive/25',
         )}>
             <div
-                className="absolute top-4 bottom-4 left-0 w-0.5 rounded-full"
+                className="absolute top-3.5 bottom-3.5 sm:top-4 sm:bottom-4 left-0 w-0.5 rounded-full"
                 style={{ backgroundColor: color, opacity: isBlinking ? 0.8 : 0.35 }}
             />
-            <div className="min-w-0 flex-1 pl-2">
-                <p className="text-[0.6875rem] font-medium uppercase tracking-[0.08em] text-muted-foreground mb-2">
+            <div className="min-w-0 flex-1 pl-1.5 sm:pl-2">
+                <p className="text-[0.625rem] sm:text-[0.6875rem] font-medium uppercase tracking-[0.08em] text-muted-foreground mb-1.5 sm:mb-2 truncate">
                     {title}
                 </p>
-                <div className="flex items-baseline gap-1 flex-wrap">
+                <div className="flex items-baseline gap-1 min-w-0">
                     {currencySymbol && (
-                        <span className="text-[0.95rem] font-medium text-muted-foreground">{currencySymbol}</span>
+                        <span className={cn('font-medium text-muted-foreground shrink-0', hero ? 'text-base sm:text-[0.95rem]' : 'text-xs sm:text-[0.95rem]')}>{currencySymbol}</span>
                     )}
-                    <span className="text-[1.625rem] sm:text-[1.875rem] font-medium tracking-[-0.02em] text-foreground tabular-nums leading-none">
+                    <span className={cn(
+                        'font-medium tracking-[-0.02em] text-foreground tabular-nums leading-none truncate',
+                        hero ? 'text-[1.75rem] sm:text-[1.875rem]' : 'text-[1.125rem] sm:text-[1.875rem]',
+                    )}>
                         {display}
                     </span>
                 </div>
             </div>
             <div
-                className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0"
+                className={cn(
+                    'rounded-xl flex items-center justify-center shrink-0',
+                    hero ? 'w-10 h-10' : 'w-8 h-8 sm:w-10 sm:h-10',
+                )}
                 style={{ backgroundColor: `${color}1A`, color }}
             >
-                <Icon className="h-5 w-5" />
+                <Icon className={cn(hero ? 'h-5 w-5' : 'h-4 w-4 sm:h-5 sm:w-5')} />
             </div>
         </div>
     );
@@ -160,6 +170,7 @@ export default function DashboardPage() {
     const isDark = resolvedMode === 'dark';
     const eligibility = useWithdrawalEligibility();
     const expenseWindow = useExpenseWindow(eligibility.isLeader ? eligibility.organisationId : null);
+    const perms = usePermissions();
 
     const isSuperAdmin = session?.user?.role === 'SUPERADMIN';
 
@@ -379,15 +390,75 @@ export default function DashboardPage() {
 
             <AttentionBoard />
 
+            {/* Quick actions (inspired by FL One iOS HomeView) */}
+            {(() => {
+                type QuickAction = { label: string; icon: React.ElementType; color: string; onClick: () => void; disabled?: boolean };
+                const withdrawBlocked = !eligibility.loading && !eligibility.canSubmit;
+                const actions: QuickAction[] = isSuperAdmin ? [
+                    { label: 'Approvals', icon: ClipboardList, color: '#F59E0B', onClick: () => router.push('/approvals') },
+                    { label: 'Accounts', icon: Wallet, color: '#22C55E', onClick: () => router.push('/accounts') },
+                    { label: 'Users', icon: Users, color: '#3B82F6', onClick: () => router.push('/users') },
+                    { label: 'Analytics', icon: BarChart2, color: '#8B5CF6', onClick: () => router.push('/analytics') },
+                ] : isLeader ? [
+                    {
+                        label: 'Request withdrawal',
+                        icon: PlusCircle,
+                        color: '#FF4266',
+                        disabled: withdrawBlocked,
+                        onClick: () => {
+                            if (withdrawBlocked) toast.error(eligibility.reason || 'Not available right now');
+                            else router.push('/transactions?new=expense');
+                        },
+                    },
+                    { label: 'Transactions', icon: Receipt, color: '#3B82F6', onClick: () => router.push('/transactions') },
+                    { label: 'Reports', icon: BarChart2, color: '#8B5CF6', onClick: () => router.push('/reports') },
+                ] : [
+                    ...(perms.canApprove ? [{ label: 'Approvals', icon: ClipboardList, color: '#F59E0B', onClick: () => router.push('/approvals') }] : []),
+                    { label: 'New transaction', icon: PlusCircle, color: '#FF4266', onClick: () => router.push('/transactions?new=income') },
+                    ...(perms.canSeeAccounts ? [{ label: 'Accounts', icon: Wallet, color: '#22C55E', onClick: () => router.push('/accounts') }] : []),
+                    { label: 'Reports', icon: BarChart2, color: '#8B5CF6', onClick: () => router.push('/reports') },
+                ];
+                return (
+                    <div className="no-scrollbar -mx-4 mb-5 flex flex-nowrap gap-2 overflow-x-auto px-4 pb-0.5 sm:mx-0 sm:mb-6 sm:grid sm:grid-cols-4 sm:gap-3 sm:overflow-visible sm:px-0 sm:pb-0">
+                        {actions.map(action => {
+                            const Icon = action.icon;
+                            return (
+                                <button
+                                    key={action.label}
+                                    type="button"
+                                    onClick={action.onClick}
+                                    aria-disabled={action.disabled}
+                                    className={cn(
+                                        'flex shrink-0 items-center gap-2.5 rounded-2xl border border-border bg-card px-3.5 py-2.5 text-left shadow-xs transition-all active:scale-[0.98] sm:px-4 sm:py-3',
+                                        action.disabled ? 'opacity-60' : 'hover:border-foreground/20',
+                                    )}
+                                >
+                                    <span
+                                        className="flex size-8 shrink-0 items-center justify-center rounded-xl"
+                                        style={{ backgroundColor: `${action.color}1A`, color: action.color }}
+                                    >
+                                        <Icon className="size-4" />
+                                    </span>
+                                    <span className="whitespace-nowrap text-xs font-semibold text-foreground sm:text-sm">
+                                        {action.label}
+                                    </span>
+                                </button>
+                            );
+                        })}
+                    </div>
+                );
+            })()}
+
             {/* Stats grid */}
             <div className={cn(
-                'grid gap-4 mb-8',
+                'grid gap-3 sm:gap-4 mb-6 sm:mb-8',
                 isSuperAdmin ? 'grid-cols-2 lg:grid-cols-4' : 'grid-cols-2',
             )}>
                 {statCards.map((card, i) => {
                     const route = isSuperAdmin ? getAdminRoute(card.title) : undefined;
+                    const isHeroBalance = !isSuperAdmin && i === 0;
                     return (
-                        <div key={i}>
+                        <div key={i} className={cn(isHeroBalance && 'col-span-2 sm:col-span-1')}>
                             {isSuperAdmin ? (
                                 <MinimalStatCard
                                     title={card.title}
@@ -405,6 +476,7 @@ export default function DashboardPage() {
                                     color={card.color}
                                     currencySymbol={baseCurrency?.symbol}
                                     isBlinking={card.isBlinking}
+                                    hero={isHeroBalance}
                                 />
                             )}
                         </div>

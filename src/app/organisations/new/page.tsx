@@ -146,8 +146,8 @@ function NewOrganisationForm() {
         e.preventDefault();
         setLoading(true);
         setError('');
-        if (!leaderId) {
-            setError(creatingAccount ? 'A holder must be selected' : 'A leader must be selected for the church');
+        if (!creatingAccount && !leaderId) {
+            setError('A leader must be selected for the church');
             setLoading(false);
             return;
         }
@@ -164,7 +164,7 @@ function NewOrganisationForm() {
                     name,
                     level: creatingAccount ? 'COUNCIL' : level,
                     parentId: parentId || null,
-                    leaderId,
+                    leaderId: leaderId || null,
                     adminId: !creatingAccount && ADMIN_SUPPORTED_LEVELS.includes(level) && adminId ? adminId : undefined,
                     accountType: creatingAccount ? accountType : null,
                 }),
@@ -195,7 +195,10 @@ function NewOrganisationForm() {
     }
 
     const levelsToShow = session?.user?.role === 'SUPERADMIN' ? ORG_UNIT_LEVELS : allowedLevels;
-    const submitDisabled = loading || !leaderId || (creatingAccount ? !parentId : (allowedLevels.length === 0 && session?.user?.role !== 'SUPERADMIN'));
+    const submitDisabled =
+        loading ||
+        (!creatingAccount && !leaderId) ||
+        (creatingAccount ? !parentId : (allowedLevels.length === 0 && session?.user?.role !== 'SUPERADMIN'));
 
     return (
         <div className="max-w-lg mx-auto">
@@ -272,17 +275,36 @@ function NewOrganisationForm() {
                     </div>
 
                     <div className="space-y-1.5">
-                        <Label>{creatingAccount ? 'Holder' : 'Leader'} <span className="text-destructive">*</span></Label>
-                        <Select value={leaderId} onValueChange={setLeaderId} disabled={usersLoading || users.length === 0} required>
-                            <SelectTrigger><SelectValue placeholder={usersLoading ? 'Loading...' : creatingAccount ? 'Select holder' : 'Select a leader'} /></SelectTrigger>
-                            <SelectContent>
-                                {users.map((user: any) => (
-                                    <SelectItem key={user.id} value={user.id}>
-                                        {user.name || user.email}{user.title ? ` (${user.title})` : ''} — {user.phone}
-                                    </SelectItem>
-                                ))}
-                            </SelectContent>
-                        </Select>
+                        <Label>
+                            {creatingAccount ? 'Holder (Optional)' : <>Leader <span className="text-destructive">*</span></>}
+                        </Label>
+                        {creatingAccount ? (
+                            <>
+                                <Select value={leaderId || 'none'} onValueChange={(v) => setLeaderId(v === 'none' ? '' : v)} disabled={usersLoading}>
+                                    <SelectTrigger><SelectValue placeholder={usersLoading ? 'Loading...' : 'No holder (assign later)'} /></SelectTrigger>
+                                    <SelectContent>
+                                        <SelectItem value="none">No holder (assign later)</SelectItem>
+                                        {users.map((user: any) => (
+                                            <SelectItem key={user.id} value={user.id}>
+                                                {user.name || user.email}{user.title ? ` (${user.title})` : ''} — {user.phone}
+                                            </SelectItem>
+                                        ))}
+                                    </SelectContent>
+                                </Select>
+                                <p className="text-xs text-muted-foreground">You can open this account now and assign a holder later.</p>
+                            </>
+                        ) : (
+                            <Select value={leaderId} onValueChange={setLeaderId} disabled={usersLoading || users.length === 0} required>
+                                <SelectTrigger><SelectValue placeholder={usersLoading ? 'Loading...' : 'Select a leader'} /></SelectTrigger>
+                                <SelectContent>
+                                    {users.map((user: any) => (
+                                        <SelectItem key={user.id} value={user.id}>
+                                            {user.name || user.email}{user.title ? ` (${user.title})` : ''} — {user.phone}
+                                        </SelectItem>
+                                    ))}
+                                </SelectContent>
+                            </Select>
+                        )}
                     </div>
 
                     {!creatingAccount && ADMIN_SUPPORTED_LEVELS.includes(level) && (

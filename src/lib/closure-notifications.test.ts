@@ -1,13 +1,12 @@
 /**
- * What the people losing access are told when an account is closed.
+ * What the people losing access are told by email when an account is closed.
  *
  * Two facts have to survive every variant: the account is closed, and where the
- * money went. The funds line is shared by the SMS and the email precisely so the
- * two can never tell a recipient different things.
+ * money went. Closure notices are email-only; SMS is reserved for transaction
+ * alerts.
  */
 import { describe, it, expect } from 'vitest';
 import { closureFundsSummary } from './account-closure';
-import { generateAccountClosureSms } from './sms-templates';
 import { generateAccountClosureEmail } from './email-templates';
 
 const transferred = closureFundsSummary({
@@ -30,40 +29,6 @@ describe('closureFundsSummary', () => {
     it('says plainly when there was nothing left', () => {
         const summary = closureFundsSummary({ disposition: 'NONE', amount: '0.00', currencySymbol: '₵' });
         expect(summary).toMatch(/no remaining balance/i);
-    });
-});
-
-describe('generateAccountClosureSms', () => {
-    it('carries the account, the money and the loss of access', () => {
-        const sms = generateAccountClosureSms({ accountName: 'Area 4', fundsSummary: transferred });
-        expect(sms).toContain('Area 4');
-        expect(sms).toContain(transferred);
-        expect(sms).toMatch(/access/i);
-    });
-
-    it('includes the reason when one was given', () => {
-        const sms = generateAccountClosureSms({
-            accountName: 'Area 4', fundsSummary: transferred, reason: 'Switched banks',
-        });
-        expect(sms).toContain('Switched banks');
-    });
-
-    it('truncates a long reason rather than running to a third segment', () => {
-        const sms = generateAccountClosureSms({
-            accountName: 'Area 4',
-            fundsSummary: transferred,
-            reason: 'A very long explanation of exactly why this account had to be closed today',
-        });
-        expect(sms).toContain('...');
-        // Two segments of a multi-part SMS; the essentials land in the first.
-        expect(sms.length).toBeLessThanOrEqual(306);
-    });
-
-    it('adds nothing when the reason is blank or absent', () => {
-        for (const reason of [undefined, null, '   ']) {
-            const sms = generateAccountClosureSms({ accountName: 'Area 4', fundsSummary: transferred, reason });
-            expect(sms).not.toMatch(/Reason:/);
-        }
     });
 });
 

@@ -93,7 +93,7 @@ export default function EditUserDialog({ open, onClose, user, onSave, onSuccess,
 
     return (
         <Dialog open={open} onOpenChange={v => { if (!v) onClose(); }}>
-            <DialogContent className="max-w-sm max-h-[90vh] overflow-y-auto">
+            <DialogContent className="max-w-sm">
                 <DialogHeader><DialogTitle>Edit user</DialogTitle></DialogHeader>
                 <div className="flex flex-col gap-4 py-2">
                     {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}

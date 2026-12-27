@@ -76,14 +76,14 @@ export default function SelectRolePage() {
 
     if (loading || !session?.user) {
         return (
-            <div className="min-h-screen flex items-center justify-center bg-background">
+            <div className="min-h-dvh flex items-center justify-center bg-background">
                 <Loader2 className="h-7 w-7 animate-spin text-muted-foreground" />
             </div>
         );
     }
 
     return (
-        <div className="min-h-screen bg-background py-10 md:py-16 px-6 md:px-12">
+        <div className="min-h-dvh bg-background pt-[calc(2rem+env(safe-area-inset-top))] pb-[calc(2rem+env(safe-area-inset-bottom))] md:py-16 px-6 md:px-12">
             <div className="max-w-[960px] mx-auto">
                 {/* Header */}
                 <div className="flex items-center gap-5 mb-10 md:mb-14">

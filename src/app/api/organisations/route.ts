@@ -5,13 +5,11 @@ import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 
 import { getDescendantOrganisationIds, canCreateOrganisationLevel, canCreateAccount, getLeaderRoleForLevel, getAdminRoleForLevel } from '@/lib/organisations';
-import { validateParentChild, validateAccountTypeForLevel } from '@/lib/org-model';
-import { sendSms, formatGhanaPhone } from '@/lib/sms';
-import { generateFirstRoleAssignmentSms } from '@/lib/sms-templates';
+import { validateParentChild, validateAccountTypeForLevel, isBankAccount, requiresLeaderOnCreate } from '@/lib/org-model';
 import { sendEmail, isEmailConfigured } from '@/lib/email';
 import { generateFirstRoleAssignmentEmail } from '@/lib/email-templates';
 import crypto from 'crypto';
-import type { AccountType } from '@prisma/client';
+import type { AccountType, Role } from '@prisma/client';
 
 // Force dynamic rendering - data is user/role specific
 export const dynamic = 'force-dynamic';
@@ -152,25 +150,37 @@ export async function POST(request: Request) {
             return NextResponse.json({ error: 'Church level is required' }, { status: 400 });
         }
 
-        // Validate required leader
-        if (!leaderId) {
+        if (!name || !String(name).trim()) {
+            return NextResponse.json(
+                { error: isBankAccount(level) ? 'Account name is required' : 'Church name is required' },
+                { status: 400 }
+            );
+        }
+
+        const normalizedLeaderId = typeof leaderId === 'string' && leaderId.trim() ? leaderId.trim() : null;
+
+        // Validate required leader (optional for bank accounts)
+        if (requiresLeaderOnCreate(level) && !normalizedLeaderId) {
             return NextResponse.json(
                 { error: 'A leader must be selected for the church' },
                 { status: 400 }
             );
         }
 
-        // Verify the leader exists
-        const leader = await prisma.user.findUnique({
-            where: { id: leaderId },
-            include: { userRoles: true },
-        });
+        // Verify the leader/holder exists if provided
+        let leader = null;
+        if (normalizedLeaderId) {
+            leader = await prisma.user.findUnique({
+                where: { id: normalizedLeaderId },
+                include: { userRoles: true },
+            });
 
-        if (!leader) {
-            return NextResponse.json(
-                { error: 'Selected leader not found' },
-                { status: 400 }
-            );
+            if (!leader) {
+                return NextResponse.json(
+                    { error: isBankAccount(level) ? 'Selected holder not found' : 'Selected leader not found' },
+                    { status: 400 }
+                );
+            }
         }
 
         // Verify the admin exists if provided
@@ -189,7 +199,7 @@ export async function POST(request: Request) {
             }
 
             // Ensure admin is different from leader
-            if (adminId === leaderId) {
+            if (normalizedLeaderId && adminId === normalizedLeaderId) {
                 return NextResponse.json(
                     { error: 'Admin must be different from leader' },
                     { status: 400 }
@@ -271,81 +281,65 @@ export async function POST(request: Request) {
             },
         });
 
-        // Get the appropriate leader role for this organisation level
-        const leaderRole = getLeaderRoleForLevel(level);
+        // Assign the holder/leader role if one was selected
+        let leaderRole: Role | null = null;
+        if (normalizedLeaderId && leader) {
+            leaderRole = getLeaderRoleForLevel(level);
 
-        // Create UserRole for the leader
-        const userRole = await prisma.userRole.create({
-            data: {
-                id: crypto.randomUUID(),
-                userId: leaderId,
-                role: leaderRole,
-                organisationId: organisation.id,
-                updatedAt: new Date(),
-            },
-        });
-
-        // Update the leader's organisationId and activeRole if this is their first role
-        const isFirstRole = leader.userRoles.length === 0;
-        await prisma.user.update({
-            where: { id: leaderId },
-            data: {
-                organisationId: isFirstRole ? organisation.id : leader.organisationId,
-                activeRole: isFirstRole ? leaderRole : leader.activeRole,
-                activeUserRoleId: isFirstRole ? userRole.id : leader.activeUserRoleId,
-                updatedAt: new Date(),
-            },
-        });
-
-        // Check if the leader needs a password reset (first time assignment)
-        const needsPasswordSetup = !leader.password || leader.password === '';
-        
-        if (isFirstRole || needsPasswordSetup) {
-            // Create a password reset token
-            const resetToken = crypto.randomBytes(32).toString('hex');
-            const resetTokenExpiry = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000); // 7 days
-
-            await prisma.passwordReset.create({
+            // Create UserRole for the leader
+            const userRole = await prisma.userRole.create({
                 data: {
                     id: crypto.randomUUID(),
-                    userId: leaderId,
-                    token: resetToken,
-                    expiresAt: resetTokenExpiry,
+                    userId: normalizedLeaderId,
+                    role: leaderRole,
+                    organisationId: organisation.id,
+                    updatedAt: new Date(),
                 },
             });
 
-            // Send auth setup via SMS and/or email
-            const baseUrl = process.env.NEXTAUTH_URL || 'https://your-app.com';
-            const resetLink = `${baseUrl.replace(/\/+$/, '')}/auth/reset-password?token=${resetToken}`;
-
-            const smsMessage = await generateFirstRoleAssignmentSms({
-                userName: leader.name || 'User',
-                role: leaderRole,
-                organisation: name,
-                resetLink,
+            // Update the leader's organisationId and activeRole if this is their first role
+            const isFirstRole = leader.userRoles.length === 0;
+            await prisma.user.update({
+                where: { id: normalizedLeaderId },
+                data: {
+                    organisationId: isFirstRole ? organisation.id : leader.organisationId,
+                    activeRole: isFirstRole ? leaderRole : leader.activeRole,
+                    activeUserRoleId: isFirstRole ? userRole.id : leader.activeUserRoleId,
+                    updatedAt: new Date(),
+                },
             });
 
-            try {
-                if (leader.phone) {
-                    await sendSms({
-                        to: formatGhanaPhone(leader.phone),
-                        message: smsMessage,
-                    });
-                }
-            } catch (smsError) {
-                // Don't fail the request if SMS fails
-            }
+            // Check if the leader needs a password reset (first time assignment)
+            const needsPasswordSetup = !leader.password || leader.password === '';
 
-            if (leader.email && isEmailConfigured()) {
-                const { subject, html } = generateFirstRoleAssignmentEmail({
-                    userName: leader.name || 'User',
-                    role: leaderRole,
-                    organisation: name,
-                    resetLink,
+            if (isFirstRole || needsPasswordSetup) {
+                // Create a password reset token
+                const resetToken = crypto.randomBytes(32).toString('hex');
+                const resetTokenExpiry = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000); // 7 days
+
+                await prisma.passwordReset.create({
+                    data: {
+                        id: crypto.randomUUID(),
+                        userId: normalizedLeaderId,
+                        token: resetToken,
+                        expiresAt: resetTokenExpiry,
+                    },
                 });
-                await sendEmail({ to: leader.email, subject, html });
-            }
 
+                // Send password setup link via email only
+                const baseUrl = (process.env.NEXTAUTH_URL || process.env.APP_URL || 'https://your-app.com').replace(/\/+$/, '');
+                const resetLink = `${baseUrl}/auth/reset-password?token=${resetToken}`;
+
+                if (leader.email && isEmailConfigured()) {
+                    const { subject, html } = generateFirstRoleAssignmentEmail({
+                        userName: leader.name || 'User',
+                        role: leaderRole,
+                        organisation: name,
+                        resetLink,
+                    });
+                    await sendEmail({ to: leader.email, subject, html });
+                }
+            }
         }
 
         // Handle admin assignment if provided
@@ -377,7 +371,7 @@ export async function POST(request: Request) {
                     },
                 });
 
-                // Send SMS to admin if they need password setup
+                // Send password setup email to admin if needed
                 const adminNeedsPasswordSetup = !admin.password || admin.password === '';
                 
                 if (isAdminFirstRole || adminNeedsPasswordSetup) {
@@ -393,26 +387,8 @@ export async function POST(request: Request) {
                         },
                     });
 
-                    const baseUrl = process.env.NEXTAUTH_URL || 'https://your-app.com';
-                    const resetLink = `${baseUrl.replace(/\/+$/, '')}/auth/reset-password?token=${resetToken}`;
-
-                    const smsMessage = await generateFirstRoleAssignmentSms({
-                        userName: admin.name || 'User',
-                        role: adminRole,
-                        organisation: name,
-                        resetLink,
-                    });
-
-                    try {
-                        if (admin.phone) {
-                            await sendSms({
-                                to: formatGhanaPhone(admin.phone),
-                                message: smsMessage,
-                            });
-                        }
-                    } catch (smsError) {
-                        console.error('Failed to send SMS to admin:', smsError);
-                    }
+                    const baseUrl = (process.env.NEXTAUTH_URL || process.env.APP_URL || 'https://your-app.com').replace(/\/+$/, '');
+                    const resetLink = `${baseUrl}/auth/reset-password?token=${resetToken}`;
 
                     if (admin.email && isEmailConfigured()) {
                         const { subject, html } = generateFirstRoleAssignmentEmail({
@@ -423,7 +399,6 @@ export async function POST(request: Request) {
                         });
                         await sendEmail({ to: admin.email, subject, html });
                     }
-
                 }
             }
         }
@@ -436,8 +411,10 @@ export async function POST(request: Request) {
                 actionType: 'CREATE',
                 entityType: 'Organisation',
                 entityId: organisation.id,
-                afterData: { name, level, parentId, leaderId, leaderRole, adminId, adminRole },
-                description: `Created organisation ${name} with ${leader.name || leader.email} as ${leaderRole}${admin ? ` and ${admin.name || admin.email} as ${adminRole}` : ''}`,
+                afterData: { name, level, parentId, leaderId: normalizedLeaderId, leaderRole, adminId: adminId || null, adminRole },
+                description: leader
+                    ? `Created ${isBankAccount(level) ? 'account' : 'organisation'} ${name} with ${leader.name || leader.email} as ${leaderRole}${admin ? ` and ${admin.name || admin.email} as ${adminRole}` : ''}`
+                    : `Created account ${name} without a holder${admin ? ` and ${admin.name || admin.email} as ${adminRole}` : ''}`,
             },
         });
 

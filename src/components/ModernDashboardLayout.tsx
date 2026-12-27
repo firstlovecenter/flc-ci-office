@@ -6,13 +6,14 @@ import Link from 'next/link';
 import { useSession, signOut } from 'next-auth/react';
 import { usePathname } from 'next/navigation';
 import {
-  Sun, Moon, Monitor, LogOut, Menu, ChevronsUpDown, PanelLeftClose, PanelLeft, Search, UserCircle,
+  Sun, Moon, Monitor, LogOut, ChevronsUpDown, PanelLeftClose, PanelLeft,
+  Search, UserCircle, ChevronRight, MoreHorizontal,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useColorMode } from '@/app/providers';
 import { Avatar, AvatarImage, AvatarFallback } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
-import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger,
@@ -23,8 +24,13 @@ import RoleSwitcher from './RoleSwitcher';
 import { CommandPaletteProvider, useCommandPalette, useShortcutLabel } from './CommandPalette';
 import { useWithdrawalEligibility, resetWithdrawalEligibility } from '@/hooks/useWithdrawalEligibility';
 import { usePermissions } from '@/hooks/usePermissions';
-import { isNavItemActive, visibleNav, type NavBadgeKey, type NavItem } from '@/lib/nav-config';
+import {
+  isNavItemActive, mobilePrimaryTabs, navTitleForPath, visibleNav,
+  type NavBadgeKey, type NavItem,
+} from '@/lib/nav-config';
 import { PENDING_COUNTS_EVENT } from '@/lib/pending-counts';
+import { roleLabel } from '@/lib/labels';
+import { toast } from '@/lib/toast';
 
 type PendingCounts = Record<NavBadgeKey, number>;
 
@@ -243,12 +249,351 @@ function SidebarBody({ collapsed, counts, onToggle, onNavigate, floating }: {
   );
 }
 
+/* ── Mobile Navigation Modal (replaces side drawer) ────────────── */
+function MobileMoreModal({ open, onOpenChange, counts, onOpenSearch, onOpenAccount }: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  counts: PendingCounts;
+  onOpenSearch: () => void;
+  onOpenAccount: () => void;
+}) {
+  const pathname = usePathname();
+  const perms = usePermissions();
+  const eligibility = useWithdrawalEligibility();
+  const groups = visibleNav(perms);
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="flex max-h-[calc(100dvh-2rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] w-[calc(100%-1.5rem)] max-w-md flex-col gap-0 overflow-hidden p-0 md:hidden">
+        <DialogHeader className="shrink-0 border-b border-border px-5 pt-4 pr-14 pb-3.5 text-left">
+          <DialogTitle className="text-lg font-semibold tracking-tight">Menu</DialogTitle>
+          <DialogDescription>Jump to any page in CI Office.</DialogDescription>
+        </DialogHeader>
+
+        <div className="flex-1 space-y-4 overflow-y-auto px-4 py-4">
+          <button
+            type="button"
+            onClick={() => { onOpenChange(false); onOpenSearch(); }}
+            className="flex h-11 w-full items-center gap-3 rounded-xl border border-border bg-secondary/50 px-3.5 text-sm text-muted-foreground transition-transform active:scale-[0.99]"
+          >
+            <Search className="size-4 shrink-0" />
+            <span className="flex-1 text-left">Search pages, people, transactions…</span>
+          </button>
+
+          {groups.map((group, gi) => (
+            <section key={group.label ?? gi} className="space-y-1.5">
+              {group.label && (
+                <p className="px-1 text-[0.6875rem] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
+                  {group.label}
+                </p>
+              )}
+              <div className="divide-y divide-border overflow-hidden rounded-2xl border border-border bg-card">
+                {group.items.map(item => {
+                  const Icon = item.icon;
+                  const active = isNavItemActive(item, pathname);
+                  const badge = item.badge ? counts[item.badge] ?? 0 : 0;
+                  const disabledReason = item.href.startsWith('/transactions?new=') && !eligibility.loading && !eligibility.canSubmit
+                    ? (eligibility.reason || 'Not available right now')
+                    : null;
+
+                  const content = (
+                    <>
+                      <span className={cn(
+                        'flex size-9 shrink-0 items-center justify-center rounded-xl',
+                        disabledReason
+                          ? 'bg-muted text-muted-foreground/50'
+                          : active
+                            ? 'bg-primary text-primary-foreground'
+                            : 'bg-primary/10 text-primary',
+                      )}>
+                        <Icon className="size-[18px]" />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className={cn(
+                          'block truncate text-sm font-medium',
+                          disabledReason ? 'text-muted-foreground/60' : 'text-foreground',
+                        )}>
+                          {item.name}
+                        </span>
+                        {disabledReason && (
+                          <span className="block truncate text-xs text-muted-foreground">{disabledReason}</span>
+                        )}
+                      </span>
+                      {badge > 0 && (
+                        <span className="min-w-5 rounded-full bg-primary px-1.5 text-center text-[11px] font-semibold leading-5 tabular-nums text-primary-foreground">
+                          {badge > 99 ? '99+' : badge}
+                        </span>
+                      )}
+                      {!disabledReason && (
+                        <ChevronRight className="size-4 shrink-0 text-muted-foreground/60" />
+                      )}
+                    </>
+                  );
+
+                  if (disabledReason) {
+                    return (
+                      <button
+                        key={item.href}
+                        type="button"
+                        onClick={() => toast.error(disabledReason)}
+                        className="flex w-full items-center gap-3 px-3.5 py-2.5 text-left opacity-70"
+                      >
+                        {content}
+                      </button>
+                    );
+                  }
+
+                  return (
+                    <Link
+                      key={item.href}
+                      href={item.href}
+                      onClick={() => onOpenChange(false)}
+                      aria-current={active ? 'page' : undefined}
+                      className={cn(
+                        'flex w-full items-center gap-3 px-3.5 py-2.5 text-left transition-colors active:bg-accent',
+                        active && 'bg-primary/5',
+                      )}
+                    >
+                      {content}
+                    </Link>
+                  );
+                })}
+              </div>
+            </section>
+          ))}
+        </div>
+
+        <div className="flex shrink-0 items-center justify-between gap-2 border-t border-border bg-card/80 px-4 py-3">
+          <Button
+            variant="outline"
+            size="sm"
+            className="flex-1 rounded-full"
+            onClick={() => { onOpenChange(false); onOpenAccount(); }}
+          >
+            <UserCircle className="mr-1.5 size-4" />
+            Account & theme
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="rounded-full text-destructive hover:bg-destructive/10 hover:text-destructive"
+            onClick={() => {
+              onOpenChange(false);
+              resetWithdrawalEligibility();
+              signOut({ callbackUrl: '/auth/login' });
+            }}
+          >
+            <LogOut className="mr-1.5 size-4" />
+            Log out
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/* ── Mobile Account Modal (inspired by FL One iOS AccountSheet) ── */
+function MobileAccountModal({ open, onOpenChange }: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
+  const { data: session } = useSession();
+  const colorMode = useColorMode();
+  const name = session?.user?.name || 'User';
+  const initial = name[0]?.toUpperCase() || 'U';
+  const image = session?.user?.image || undefined;
+  const orgName = session?.user?.organisationName || '';
+  const roleText = roleLabel(session?.user?.role);
+
+  const logout = () => {
+    onOpenChange(false);
+    resetWithdrawalEligibility();
+    signOut({ callbackUrl: '/auth/login' });
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="w-[calc(100%-1.5rem)] max-w-sm gap-4 p-5 md:hidden">
+        <DialogHeader className="pr-10 text-left">
+          <DialogTitle className="text-lg font-semibold tracking-tight">Account</DialogTitle>
+          <DialogDescription>Profile, appearance, and sign out.</DialogDescription>
+        </DialogHeader>
+
+        <Link
+          href="/profile"
+          onClick={() => onOpenChange(false)}
+          className="flex items-center gap-3 rounded-2xl border border-border bg-secondary/40 p-3 transition-colors active:bg-accent"
+        >
+          <Avatar className="size-11 shrink-0 border border-border">
+            <AvatarImage src={image} alt={name} />
+            <AvatarFallback className="bg-primary/10 text-sm font-semibold text-primary">{initial}</AvatarFallback>
+          </Avatar>
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-sm font-semibold text-foreground">{name}</span>
+            <span className="block truncate text-xs text-muted-foreground">
+              {[roleText, orgName].filter(Boolean).join(' · ') || 'View profile'}
+            </span>
+          </span>
+          <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
+        </Link>
+
+        <div className="space-y-2">
+          <p className="text-[0.6875rem] font-semibold uppercase tracking-[0.08em] text-muted-foreground">Appearance</p>
+          <div className="grid grid-cols-3 gap-1 rounded-xl bg-secondary p-1">
+            {([
+              { label: 'System', value: 'system', Icon: Monitor },
+              { label: 'Light', value: 'light', Icon: Sun },
+              { label: 'Dark', value: 'dark', Icon: Moon },
+            ] as const).map(({ label, value, Icon }) => {
+              const active = colorMode.mode === value;
+              return (
+                <button
+                  key={value}
+                  type="button"
+                  onClick={() => colorMode.setMode(value)}
+                  className={cn(
+                    'flex items-center justify-center gap-1.5 rounded-lg px-2 py-2 text-xs font-medium transition-all active:scale-[0.97]',
+                    active
+                      ? 'bg-card text-foreground shadow-xs'
+                      : 'text-muted-foreground hover:text-foreground',
+                  )}
+                >
+                  <Icon className="size-3.5" />
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <Button
+          variant="outline"
+          className="w-full rounded-full border-destructive/30 text-destructive hover:bg-destructive/10 hover:text-destructive"
+          onClick={logout}
+        >
+          <LogOut className="mr-2 size-4" />
+          Log out
+        </Button>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/* ── Mobile Bottom Tab Bar (inspired by FL One iOS MainTabView) ── */
+function MobileBottomTabBar({ counts, onOpenMore }: {
+  counts: PendingCounts;
+  onOpenMore: () => void;
+}) {
+  const pathname = usePathname();
+  const perms = usePermissions();
+  const eligibility = useWithdrawalEligibility();
+  const primary = mobilePrimaryTabs(perms);
+  const allItems = visibleNav(perms).flatMap(g => g.items);
+  const primaryHrefs = new Set(primary.map(i => i.href));
+  const moreHasBadge = allItems.some(i => !primaryHrefs.has(i.href) && i.badge && (counts[i.badge] ?? 0) > 0);
+  const moreActive = !primary.some(i => isNavItemActive(i, pathname)) &&
+    allItems.some(i => !primaryHrefs.has(i.href) && isNavItemActive(i, pathname));
+
+  return (
+    <nav
+      aria-label="Mobile navigation"
+      className="fixed inset-x-0 bottom-0 z-30 border-t border-border/80 bg-card/90 backdrop-blur-xl md:hidden"
+      style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
+    >
+      <div className="grid grid-cols-5 h-[3.75rem]">
+        {primary.map(item => {
+          const Icon = item.icon;
+          const active = isNavItemActive(item, pathname);
+          const badge = item.badge ? counts[item.badge] ?? 0 : 0;
+          const disabledReason = item.href.startsWith('/transactions?new=') && !eligibility.loading && !eligibility.canSubmit
+            ? (eligibility.reason || 'Not available right now')
+            : null;
+          const label = item.shortName ?? item.name;
+
+          const inner = (
+            <>
+              <span className={cn(
+                'relative flex h-7 w-11 items-center justify-center rounded-full transition-colors',
+                active && 'bg-primary/12 text-primary',
+              )}>
+                <Icon className="size-[19px]" strokeWidth={active ? 2.25 : 1.85} />
+                {badge > 0 && (
+                  <span className="absolute -right-0.5 -top-0.5 min-w-4 rounded-full bg-primary px-1 text-center text-[9px] font-bold leading-4 tabular-nums text-primary-foreground ring-2 ring-card">
+                    {badge > 99 ? '99+' : badge}
+                  </span>
+                )}
+              </span>
+              <span className="max-w-full truncate px-0.5 text-[10px] font-medium leading-none">
+                {label}
+              </span>
+            </>
+          );
+
+          if (disabledReason) {
+            return (
+              <button
+                key={item.href}
+                type="button"
+                onClick={() => toast.error(disabledReason)}
+                className="flex flex-col items-center justify-center gap-0.5 text-muted-foreground/45 transition-transform active:scale-95"
+              >
+                {inner}
+              </button>
+            );
+          }
+
+          return (
+            <Link
+              key={item.href}
+              href={item.href}
+              aria-current={active ? 'page' : undefined}
+              className={cn(
+                'flex flex-col items-center justify-center gap-0.5 transition-transform active:scale-95',
+                active ? 'text-primary' : 'text-muted-foreground hover:text-foreground',
+              )}
+            >
+              {inner}
+            </Link>
+          );
+        })}
+
+        <button
+          type="button"
+          onClick={onOpenMore}
+          aria-label="More navigation options"
+          className={cn(
+            'flex flex-col items-center justify-center gap-0.5 transition-transform active:scale-95',
+            moreActive ? 'text-primary' : 'text-muted-foreground hover:text-foreground',
+          )}
+        >
+          <span className={cn(
+            'relative flex h-7 w-11 items-center justify-center rounded-full transition-colors',
+            moreActive && 'bg-primary/12 text-primary',
+          )}>
+            <MoreHorizontal className="size-5" strokeWidth={moreActive ? 2.25 : 1.85} />
+            {moreHasBadge && (
+              <span className="absolute right-1.5 top-0.5 size-2 rounded-full bg-primary ring-2 ring-card" />
+            )}
+          </span>
+          <span className="text-[10px] font-medium leading-none">More</span>
+        </button>
+      </div>
+    </nav>
+  );
+}
+
 function Shell({ children }: { children: React.ReactNode }) {
   const { data: session } = useSession();
+  const pathname = usePathname();
   const palette = useCommandPalette();
   const [collapsed, setCollapsed] = useCollapsed();
-  const [mobileOpen, setMobileOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(false);
   const [counts, setCounts] = useState<PendingCounts>({ approvals: 0, transactions: 0, publicRequests: 0 });
+
+  const userName = session?.user?.name || 'User';
+  const userInitial = userName[0]?.toUpperCase() || 'U';
+  const userImage = session?.user?.image || undefined;
 
   useEffect(() => {
     if (!session?.user) return;
@@ -282,39 +627,61 @@ function Shell({ children }: { children: React.ReactNode }) {
         <SidebarBody collapsed={collapsed} counts={counts} floating onToggle={() => setCollapsed(!collapsed)} />
       </aside>
 
-      {/* Mobile: drawer */}
-      <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
-        <SheetContent side="left" className="w-[280px] border-r-0 bg-sidebar-background p-0 [&>button]:hidden">
-          <SheetTitle className="sr-only">Navigation</SheetTitle>
-          <SidebarBody collapsed={false} counts={counts} floating={false} onNavigate={() => setMobileOpen(false)} />
-        </SheetContent>
-      </Sheet>
+      {/* Mobile: modals instead of side drawer */}
+      <MobileMoreModal
+        open={moreOpen}
+        onOpenChange={setMoreOpen}
+        counts={counts}
+        onOpenSearch={() => palette.open()}
+        onOpenAccount={() => setAccountOpen(true)}
+      />
+      <MobileAccountModal open={accountOpen} onOpenChange={setAccountOpen} />
 
-      <div className={cn('min-h-screen bg-background transition-[padding] duration-200 ease-out', collapsed ? 'md:pl-[84px]' : 'md:pl-[272px]')}>
-        {/* Header: menu + search on mobile, role switcher everywhere */}
+      <div className={cn('min-h-dvh bg-background transition-[padding] duration-200 ease-out', collapsed ? 'md:pl-[84px]' : 'md:pl-[272px]')}>
+        {/* Header: compact native-style bar on mobile, role switcher everywhere */}
         <header
-          className="sticky top-0 z-20 flex h-14 items-center gap-2 bg-background/80 px-4 backdrop-blur-xl md:px-6 lg:px-8"
-          style={{ paddingTop: 'env(safe-area-inset-top)', height: 'calc(3.5rem + env(safe-area-inset-top))' }}
+          className="sticky top-0 z-20 flex items-center gap-2 border-b border-border/70 bg-background/85 px-4 backdrop-blur-xl md:border-b-0 md:bg-background/80 md:px-6 lg:px-8"
+          style={{ paddingTop: 'env(safe-area-inset-top)', minHeight: 'calc(3.25rem + env(safe-area-inset-top))' }}
         >
-          <Button variant="ghost" size="icon-sm" className="md:hidden" onClick={() => setMobileOpen(true)} aria-label="Open navigation">
-            <Menu className="size-5" />
-          </Button>
-          <div className="ml-auto flex items-center gap-1.5">
+          <Link href="/dashboard" className="flex min-w-0 items-center gap-2.5 md:hidden">
+            <span className="flex size-7 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-border bg-card">
+              <Image src="/flc-logo.webp" alt="CI Office" width={18} height={18} />
+            </span>
+            <span className="truncate text-[0.9375rem] font-semibold tracking-tight text-foreground">
+              {navTitleForPath(pathname)}
+            </span>
+          </Link>
+
+          <div className="ml-auto flex items-center gap-1">
             <Button variant="ghost" size="icon-sm" className="md:hidden" onClick={palette.open} aria-label="Search">
               <Search className="size-[18px]" />
             </Button>
             <RoleSwitcher />
+            <button
+              type="button"
+              onClick={() => setAccountOpen(true)}
+              aria-label="Account and appearance"
+              className="ml-0.5 rounded-full p-0.5 transition-transform active:scale-95 md:hidden"
+            >
+              <Avatar className="size-8 border border-border">
+                <AvatarImage src={userImage} alt={userName} />
+                <AvatarFallback className="bg-primary/10 text-xs font-semibold text-primary">{userInitial}</AvatarFallback>
+              </Avatar>
+            </button>
           </div>
         </header>
 
         <main>
           <PullToRefresh>
-            <div className="mx-auto max-w-[1600px] px-4 pb-[calc(2rem+env(safe-area-inset-bottom))] pt-2 md:px-6 lg:px-8">
+            <div className="mx-auto max-w-[1600px] px-4 pb-[calc(5.25rem+env(safe-area-inset-bottom))] pt-3 md:px-6 md:pb-8 md:pt-2 lg:px-8">
               {children}
             </div>
           </PullToRefresh>
         </main>
       </div>
+
+      {/* Mobile: bottom tab bar (inspired by FL One iOS) */}
+      <MobileBottomTabBar counts={counts} onOpenMore={() => setMoreOpen(true)} />
     </TooltipProvider>
   );
 }

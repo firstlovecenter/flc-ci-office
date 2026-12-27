@@ -1,50 +1,12 @@
 /**
- * SMS notification templates for CodeslawBMS
- * Note: SMS has 160 character limit for single message, 153 per segment for multi-part
- * 
- * These templates are hardcoded for system notifications.
- * Database templates (SmsTemplate model) are for manual superadmin-initiated SMS only.
+ * SMS notification templates for CodeslawBMS — transaction alerts only.
+ * Note: SMS has 160 character limit for single message, 153 per segment for multi-part.
+ *
+ * Password resets, first-time account setup, and access changes (including
+ * account closures) are sent by email only.
  */
 
-import { formatRoleLabel, formatMoneyMovement } from '@/lib/org-model';
-
-interface PasswordResetSmsParams {
-    resetCode: string;
-    expirationMinutes?: number;
-    resetUrl?: string;
-}
-
-export function generatePasswordResetSms(params: PasswordResetSmsParams): string {
-    const { resetCode, expirationMinutes = 30 } = params;
-    const validityText = expirationMinutes < 60
-        ? `${expirationMinutes} minute${expirationMinutes !== 1 ? 's' : ''}`
-        : `${Math.round(expirationMinutes / 60)} hour${Math.round(expirationMinutes / 60) !== 1 ? 's' : ''}`;
-    return `Your password reset code is ${resetCode}. Valid for ${validityText}. If you did not request this, please ignore.`;
-}
-
-interface FirstRoleAssignmentSmsParams {
-    userName: string;
-    role: string;
-    organisation: string;
-    resetLink: string;
-}
-
-export function generateFirstRoleAssignmentSms(params: FirstRoleAssignmentSmsParams): string {
-    const { userName, resetLink } = params;
-    return `Welcome ${userName}! to CI-OFFICE. Set your password here: ${resetLink}`;
-}
-
-interface RoleAssignmentSmsParams {
-    userName: string;
-    role: string;
-    organisation: string;
-}
-
-export function generateRoleAssignmentSms(params: RoleAssignmentSmsParams): string {
-    const { userName, role, organisation } = params;
-    const roleDisplay = formatRoleLabel(role);
-    return `Hello ${userName}, your role has been updated to ${roleDisplay} for ${organisation}.`;
-}
+import { formatMoneyMovement } from '@/lib/org-model';
 
 interface TransactionNotificationSmsParams {
     userName: string;
@@ -57,30 +19,6 @@ export function generateTransactionNotificationSms(params: TransactionNotificati
     const { userName, type, amount, status } = params;
     const action = formatMoneyMovement(type) || type;
     return `${userName}, your ${action} transaction of ${amount} is now ${status}.`;
-}
-
-interface OrganisationAlertSmsParams {
-    organisationName: string;
-    message: string;
-}
-
-export function generateOrganisationAlertSms(params: OrganisationAlertSmsParams): string {
-    const { organisationName, message } = params;
-    const maxMessageLength = 130;
-    const truncatedMessage = message.length > maxMessageLength 
-        ? message.substring(0, maxMessageLength) + '...' 
-        : message;
-    return `${organisationName}: ${truncatedMessage}`;
-}
-
-interface WeekLockNotificationSmsParams {
-    userName: string;
-    weekNumber: number;
-}
-
-export function generateWeekLockNotificationSms(params: WeekLockNotificationSmsParams): string {
-    const { userName, weekNumber } = params;
-    return `Hello ${userName}, Week ${weekNumber} has been locked.`;
 }
 
 interface ApprovalReminderSmsParams {
@@ -329,22 +267,4 @@ interface PublicExpenseLeaderDeclinedSmsParams {
 export function generatePublicExpenseLeaderDeclinedSms(params: PublicExpenseLeaderDeclinedSmsParams): string {
     const { requesterName, amount, churchName } = params;
     return `CI Office: Your expense request of GHS${amount} for ${churchName} has been declined. Please contact your oversight leader for details. Ref: ${requesterName}.`;
-}
-
-interface AccountClosureSmsParams {
-    accountName: string;
-    /** Where the money went, from `closureFundsSummary`. */
-    fundsSummary: string;
-    reason?: string | null;
-}
-
-// Sent to everyone who held a role on an account when it was closed — they are
-// losing access, and the money they were responsible for has moved.
-export function generateAccountClosureSms(params: AccountClosureSmsParams): string {
-    const { accountName, fundsSummary, reason } = params;
-    const trimmed = reason?.trim();
-    const shortReason = trimmed
-        ? ` Reason: ${trimmed.length > 30 ? trimmed.substring(0, 30) + '...' : trimmed}.`
-        : '';
-    return `CI Office: The ${accountName} account has been closed. ${fundsSummary}. Your access to it has been removed.${shortReason}`;
 }

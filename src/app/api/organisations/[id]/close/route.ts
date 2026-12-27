@@ -22,7 +22,7 @@ import {
 import { APP_CURRENCY } from '@/lib/currency-constants';
 import { getCurrentWeek } from '@/lib/utils';
 import { sendSms, formatGhanaPhone } from '@/lib/sms';
-import { generateOrganisationTransferSms, generateAccountClosureSms } from '@/lib/sms-templates';
+import { generateOrganisationTransferSms } from '@/lib/sms-templates';
 import { sendEmail, isEmailConfigured } from '@/lib/email';
 import { generateAccountClosureEmail } from '@/lib/email-templates';
 import crypto from 'crypto';
@@ -491,20 +491,8 @@ export async function POST(
 
         // Accounts only. A church closure removes roles too, but the wording
         // here is about a balance and where it went, which does not apply.
+        // Sent by email only; SMS is reserved for transaction alerts.
         await Promise.allSettled((isAccount ? notifyTargets : []).map(async (target) => {
-            if (target.phone) {
-                try {
-                    await sendSms({
-                        to: formatGhanaPhone(target.phone),
-                        message: generateAccountClosureSms({
-                            accountName: organisation.name,
-                            fundsSummary,
-                            reason,
-                        }),
-                    });
-                } catch { /* delivery is best-effort */ }
-            }
-
             if (target.email && isEmailConfigured()) {
                 try {
                     const { subject, html } = generateAccountClosureEmail({

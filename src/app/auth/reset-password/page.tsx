@@ -60,8 +60,8 @@ function ResetPasswordForm() {
 
     if (success) {
         return (
-            <div className="min-h-screen flex items-center justify-center px-6 sm:px-12 py-10 sm:py-16 bg-background">
-                <div className="w-full max-w-[420px] text-center">
+            <div className="min-h-dvh flex flex-col px-6 sm:px-12 pt-[calc(2rem+env(safe-area-inset-top))] pb-[calc(2rem+env(safe-area-inset-bottom))] bg-background">
+                <div className="mx-auto my-auto w-full max-w-[420px] text-center">
                     <div className="w-14 h-14 rounded-full flex items-center justify-center bg-success/10 text-success mx-auto mb-6">
                         <CheckCircle className="h-7 w-7" />
                     </div>
@@ -84,8 +84,8 @@ function ResetPasswordForm() {
     }
 
     return (
-        <div className="min-h-screen flex items-center justify-center px-6 sm:px-12 py-10 sm:py-16 bg-background">
-            <div className="w-full max-w-[420px]">
+        <div className="min-h-dvh flex flex-col px-6 sm:px-12 pt-[calc(2rem+env(safe-area-inset-top))] pb-[calc(2rem+env(safe-area-inset-bottom))] bg-background">
+            <div className="mx-auto my-auto w-full max-w-[420px]">
                 {/* Brand */}
                 <div className="flex items-center gap-3 mb-10">
                     <div className="w-9 h-9 rounded-[5px] border border-border flex items-center justify-center overflow-hidden bg-card">
@@ -220,7 +220,7 @@ function ResetPasswordForm() {
 
 export default function ResetPasswordPage() {
     return (
-        <Suspense fallback={<div className="min-h-screen bg-background" />}>
+        <Suspense fallback={<div className="min-h-dvh bg-background" />}>
             <ResetPasswordForm />
         </Suspense>
     );

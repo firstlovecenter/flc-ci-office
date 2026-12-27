@@ -27,8 +27,11 @@ const emptyForm = {
 
 function PageShell({ children }: { children: React.ReactNode }) {
     return (
-        <div className="min-h-screen flex flex-col bg-background">
-            <header className="sticky top-0 z-10 flex items-center justify-between gap-4 px-4 sm:px-8 py-3 bg-background/85 backdrop-blur-md backdrop-saturate-[180%] border-b border-border">
+        <div className="min-h-dvh flex flex-col bg-background">
+            <header
+                className="sticky top-0 z-10 flex items-center justify-between gap-4 px-4 sm:px-8 pb-3 bg-background/85 backdrop-blur-md backdrop-saturate-[180%] border-b border-border"
+                style={{ paddingTop: 'max(0.75rem, env(safe-area-inset-top))' }}
+            >
                 <div className="flex items-center gap-3 min-w-0">
                     <div className="w-8 h-8 rounded-xl border border-border flex items-center justify-center bg-card overflow-hidden shrink-0">
                         <Image src="/flc-logo.webp" alt="CI Office" width={20} height={20} />
@@ -42,8 +45,10 @@ function PageShell({ children }: { children: React.ReactNode }) {
                     Sign in<ArrowRight className="h-3.5 w-3.5" />
                 </Link>
             </header>
-            <div className="flex-1 flex items-center justify-center px-4 sm:px-8 py-8 sm:py-12">
-                {children}
+            <div className="flex-1 flex flex-col px-4 sm:px-8 pt-6 pb-[calc(2rem+env(safe-area-inset-bottom))] sm:py-12">
+                <div className="mx-auto my-auto w-full flex justify-center">
+                    {children}
+                </div>
             </div>
         </div>
     );

@@ -24,10 +24,10 @@ export default function ImpersonationBanner() {
     };
 
     return (
-        <div className="fixed bottom-0 left-0 right-0 z-[9999] flex items-center justify-between gap-3 px-4 py-2.5 bg-warning/15 border-t border-warning/30" style={{ paddingBottom: 'max(10px, env(safe-area-inset-bottom))' }}>
+        <div className="fixed left-0 right-0 z-[9999] flex items-center justify-between gap-3 border-t border-warning/40 bg-card/95 px-4 py-2.5 backdrop-blur-md bottom-[calc(3.75rem+env(safe-area-inset-bottom))] md:bottom-0 md:pb-[max(10px,env(safe-area-inset-bottom))]">
             <div className="flex items-center gap-2 min-w-0">
                 <UserCheck className="h-4 w-4 text-warning shrink-0" />
-                <p className="text-sm text-warning-foreground truncate">
+                <p className="text-sm text-foreground truncate">
                     Impersonating <strong>{session.user.name || session.user.email}</strong>
                     {session.user.organisationName ? <> · {session.user.organisationName}</> : null}
                 </p>

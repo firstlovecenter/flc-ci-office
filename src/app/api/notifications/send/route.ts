@@ -1,10 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
-import { prisma } from '@/lib/prisma';
 import * as webpush from 'web-push';
-import { sendSms, formatGhanaPhone } from '@/lib/sms';
-import { Role } from '@prisma/client';
 
 // Configure web-push with VAPID keys
 // In production, these should be environment variables
@@ -48,13 +45,16 @@ export async function POST(req: NextRequest) {
 
     const body = await req.json();
     
-    // Check if this is an SMS request
+    // Custom SMS broadcasts are disabled — SMS is strictly for transaction alerts.
     if (body.message && body.recipientType) {
-      return handleSMSRequest(body);
+      return NextResponse.json(
+        { error: 'Custom SMS notifications are disabled. SMS is used for transaction alerts only.' },
+        { status: 410 }
+      );
     }
 
     // Push notifications are not currently available (PushSubscription model not in schema)
-    return new NextResponse('Push notifications are not currently available. Use SMS notifications instead.', { status: 501 });
+    return new NextResponse('Push notifications are not currently available.', { status: 501 });
 
     /* Original push notification logic - disabled until PushSubscription model is added to schema
     const { userIds, notification } = body as { userIds: string[]; notification: NotificationPayload };
@@ -130,135 +130,5 @@ export async function POST(req: NextRequest) {
     */
   } catch (error) {
     return new NextResponse('Internal Server Error', { status: 500 });
-  }
-}
-
-async function handleSMSRequest(body: any) {
-  const { message, recipientType, phoneNumber, role, organisationId } = body;
-
-  if (!message || !message.trim()) {
-    return NextResponse.json({ error: 'Message is required' }, { status: 400 });
-  }
-
-  try {
-    let recipients: { phone?: string; email?: string; name: string }[] = [];
-
-    if (recipientType === 'individual') {
-      if (!phoneNumber) {
-        return NextResponse.json({ error: 'Phone number is required' }, { status: 400 });
-      }
-      const formattedPhone = formatGhanaPhone(phoneNumber);
-      if (!formattedPhone) {
-        return NextResponse.json({ error: 'Invalid phone number format' }, { status: 400 });
-      }
-      // Try to find user by phone to get their email
-      const userByPhone = await prisma.user.findFirst({
-        where: { phone: phoneNumber },
-        select: { email: true, name: true },
-      });
-      recipients.push({ phone: formattedPhone, email: userByPhone?.email || undefined, name: userByPhone?.name || 'Individual' });
-    } else if (recipientType === 'role') {
-      if (!role) {
-        return NextResponse.json({ error: 'Role is required' }, { status: 400 });
-      }
-      
-      // Get all users with this role and phone/email
-      const userRoles = await prisma.userRole.findMany({
-        where: {
-          role: role as Role,
-        },
-        include: {
-          user: {
-            select: {
-              phone: true,
-              email: true,
-              name: true,
-            },
-          },
-        },
-      });
-
-      recipients = userRoles
-        .map(ur => ({
-          phone: ur.user.phone ? formatGhanaPhone(ur.user.phone) || undefined : undefined,
-          email: ur.user.email || undefined,
-          name: ur.user.name || 'User',
-        }))
-        .filter(r => r.phone || r.email);
-    } else if (recipientType === 'organisation') {
-      if (!organisationId) {
-        return NextResponse.json({ error: 'Church is required' }, { status: 400 });
-      }
-
-      // Get all users in this organisation (via UserRoles for multi-role support)
-      const userRolesInDept = await prisma.userRole.findMany({
-        where: {
-          organisationId: organisationId,
-        },
-        include: {
-          user: {
-            select: {
-              id: true,
-              phone: true,
-              email: true,
-              name: true,
-            },
-          },
-        },
-      });
-
-      // Deduplicate by user ID
-      const seenUserIds = new Set<string>();
-      recipients = userRolesInDept
-        .filter(ur => {
-          if (seenUserIds.has(ur.user.id)) return false;
-          seenUserIds.add(ur.user.id);
-          return true;
-        })
-        .map(ur => ({
-          phone: ur.user.phone ? formatGhanaPhone(ur.user.phone) || undefined : undefined,
-          email: ur.user.email || undefined,
-          name: ur.user.name || 'User',
-        }))
-        .filter(r => r.phone || r.email);
-    }
-
-    if (recipients.length === 0) {
-      return NextResponse.json({ 
-        error: 'No recipients found with valid contact details' 
-      }, { status: 400 });
-    }
-
-    // Send SMS to all recipients
-    const results = await Promise.allSettled(
-      recipients.map(async recipient => {
-        let smsResult = false;
-
-        if (recipient.phone) {
-          smsResult = await sendSms({ to: recipient.phone, message }).catch(() => false);
-        }
-
-        return { smsResult };
-      })
-    );
-
-    const successful = results.filter(r =>
-      r.status === 'fulfilled' && r.value.smsResult
-    ).length;
-    const failed = results.length - successful;
-    const smsSent = results.filter(r => r.status === 'fulfilled' && r.value.smsResult).length;
-
-    return NextResponse.json({
-      success: true,
-      message: `Notification sent to ${successful} of ${recipients.length} recipient(s)`,
-      sent: successful,
-      failed: failed,
-      total: recipients.length,
-      smsSent,
-    });
-  } catch (error: any) {
-    return NextResponse.json({ 
-      error: 'Failed to send notification: ' + error.message 
-    }, { status: 500 });
   }
 }

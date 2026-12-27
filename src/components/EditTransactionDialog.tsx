@@ -84,7 +84,7 @@ export default function EditTransactionDialog({ open, transaction, onClose, onSa
 
     return (
         <Dialog open={open} onOpenChange={v => { if (!v) onClose(); }}>
-            <DialogContent className="max-w-sm max-h-[90vh] overflow-y-auto">
+            <DialogContent className="max-w-sm">
                 <DialogHeader>
                     <DialogTitle className="flex items-center gap-2">
                         Edit transaction

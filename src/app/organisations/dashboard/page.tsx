@@ -75,7 +75,7 @@ export default function OrganisationDashboardPage() {
                 const leaderRole = data.userRoles?.find((ur: any) =>
                     ['COUNCIL_LEADER', 'STREAM_LEADER', 'CAMPUS_LEADER', 'OVERSIGHT_LEADER', 'DENOMINATION_LEADER'].includes(ur.role)
                 );
-                if (leaderRole?.user) setOrganisationLeader(leaderRole.user);
+                setOrganisationLeader(leaderRole?.user ?? null);
             }
         } catch (e) { console.error(e); }
     };
@@ -174,10 +174,12 @@ export default function OrganisationDashboardPage() {
                             )}
                         </div>
                         <p className="text-sm text-muted-foreground mt-0.75">
-                            {isBankAccount(organisation?.level) && organisationLeader
-                                ? (organisationLeader.name === session?.user?.name
-                                    ? 'You hold this account.'
-                                    : `Held by ${organisationLeader.name}`)
+                            {isBankAccount(organisation?.level)
+                                ? (organisationLeader
+                                    ? (organisationLeader.name === session?.user?.name
+                                        ? 'You hold this account.'
+                                        : `Held by ${organisationLeader.name}`)
+                                    : 'No holder assigned yet.')
                                 : organisationLeader
                                     ? `Led by ${organisationLeader.name}`
                                     : "Here's what's happening with your finances today."}

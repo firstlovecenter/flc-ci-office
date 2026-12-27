@@ -10,6 +10,7 @@ import { describe, it, expect } from 'vitest';
 import {
     isOrgUnit,
     isBankAccount,
+    requiresLeaderOnCreate,
     canRecordDeposit,
     hasAccountBalance,
     isExpenseWindowExempt,
@@ -110,6 +111,18 @@ describe('account type is only meaningful on accounts', () => {
     it('rejects a type on an org unit', () => {
         for (const level of ORG_UNIT_LEVELS) {
             expect(validateAccountTypeForLevel(level, 'OPERATING').ok).toBe(false);
+        }
+    });
+});
+
+describe('requiresLeaderOnCreate', () => {
+    it('does not require a holder when creating a bank account', () => {
+        expect(requiresLeaderOnCreate('COUNCIL')).toBe(false);
+    });
+
+    it('still requires a leader when creating church org units', () => {
+        for (const level of ORG_UNIT_LEVELS) {
+            expect(requiresLeaderOnCreate(level)).toBe(true);
         }
     });
 });

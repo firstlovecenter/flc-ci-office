@@ -4,8 +4,8 @@ import { getServerSession } from 'next-auth/next';
 import { authOptions } from '@/lib/auth';
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
-import { sendSms, formatGhanaPhone } from '@/lib/sms';
-import { generateFirstRoleAssignmentSms } from '@/lib/sms-templates';
+import { sendEmail, isEmailConfigured } from '@/lib/email';
+import { generateFirstRoleAssignmentEmail } from '@/lib/email-templates';
 import { canManageUser, canAssignRole, ROLE_HIERARCHY } from '@/lib/roles';
 import { getDescendantOrganisationIds } from '@/lib/organisations';
 import type { Role } from '@prisma/client';
@@ -356,16 +356,14 @@ export async function PUT(
                 });
             }
 
-            // Send SMS notification for first role assignment OR re-assignment after removal (password creation)
-            const phoneNumber = updateData.phone || targetUser?.phone;
+            // Send password setup link via email only for first role assignment OR re-assignment after removal
+            const targetEmail = updateData.email || targetUser?.email;
             const needsPasswordCreation = isFirstRoleAssignment || (isReassignmentAfterRemoval && !targetUser.password);
             
             if (hasRolesNow && needsPasswordCreation) {
                 try {
-                    // First role assignment: Send password creation SMS
                     const resetToken = crypto.randomBytes(32).toString('hex');
-                    const expiresAt = new Date();
-                    expiresAt.setHours(expiresAt.getHours() + 24); // 24 hour expiration
+                    const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000); // 7 day expiration
 
                     // Invalidate any existing password reset tokens
                     await prisma.passwordReset.updateMany({
@@ -389,33 +387,25 @@ export async function PUT(
                         },
                     });
 
-                    const resetCode = resetToken.substring(0, 6).toUpperCase();
-                    const resetLink = `${process.env.NEXTAUTH_URL}/auth/reset-password?token=${resetCode}`;
+                    const baseUrl = (process.env.NEXTAUTH_URL || process.env.APP_URL || '').replace(/\/+$/, '');
+                    const resetLink = `${baseUrl}/auth/reset-password?token=${resetToken}`;
                     const primaryRolePair = roleOrganisationPairs[0];
                     const organisation = await prisma.organisation.findUnique({
                         where: { id: primaryRolePair.organisationId },
                         select: { name: true },
                     });
 
-                    const smsContent = await generateFirstRoleAssignmentSms({
-                        userName: name || email || 'User',
-                        role: primaryRolePair.role,
-                        organisation: organisation?.name || 'Unknown church',
-                        resetLink,
-                    });
-
-                    if (phoneNumber) {
-                        const formattedPhone = formatGhanaPhone(phoneNumber);
-                        if (formattedPhone) {
-                            await sendSms({
-                                to: formattedPhone,
-                                message: smsContent,
-                            }).catch(() => false);
-                        }
+                    if (targetEmail && isEmailConfigured()) {
+                        const { subject, html } = generateFirstRoleAssignmentEmail({
+                            userName: name || targetEmail || 'User',
+                            role: primaryRolePair.role,
+                            organisation: organisation?.name || 'Unknown church',
+                            resetLink,
+                        });
+                        await sendEmail({ to: targetEmail, subject, html }).catch(() => false);
                     }
-
                 } catch (notificationError) {
-                    console.error('Failed to send role notification SMS:', notificationError);
+                    console.error('Failed to send role setup email:', notificationError);
                 }
             }
         }

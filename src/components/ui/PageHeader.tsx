@@ -33,14 +33,14 @@ export default function PageHeader({
     return (
         <div
             className={cn(
-                'flex items-start sm:items-end justify-between gap-4 flex-wrap',
-                'mb-8 pb-6 border-b border-border',
+                'flex items-start sm:items-end justify-between gap-3 sm:gap-4 flex-wrap',
+                'mb-5 pb-4 sm:mb-8 sm:pb-6 border-b border-border',
                 className,
             )}
         >
-            <div className="flex items-center gap-4 min-w-0 flex-1">
+            <div className="flex items-center gap-3 sm:gap-4 min-w-0 flex-1">
                 {avatar ?? (icon && (
-                    <div className="w-12 h-12 rounded-xl flex items-center justify-center shrink-0 bg-secondary text-muted-foreground">
+                    <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-xl flex items-center justify-center shrink-0 bg-secondary text-muted-foreground">
                         {icon}
                     </div>
                 ))}
@@ -51,7 +51,7 @@ export default function PageHeader({
                         </p>
                     )}
                     <div className="flex items-center gap-2 flex-wrap">
-                        <h1 className="text-[1.625rem] sm:text-[1.875rem] font-semibold tracking-[-0.025em] text-foreground leading-[1.15]">
+                        <h1 className="text-2xl sm:text-[1.875rem] font-semibold tracking-[-0.025em] text-foreground leading-[1.15]">
                             {title}
                         </h1>
                         {titleAdornment}

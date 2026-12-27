@@ -264,8 +264,10 @@ function TransactionsPageContent() {
             />
 
             {/* Summary */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-6">
-                <SummaryCard title={BALANCE_LABEL} value={Number(summary.balance).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} symbol={baseCurrency.symbol} Icon={Wallet} colorClass={balanceColor} />
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-3 mb-5 sm:mb-6">
+                <div className="col-span-2 sm:col-span-1">
+                    <SummaryCard title={BALANCE_LABEL} value={Number(summary.balance).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} symbol={baseCurrency.symbol} Icon={Wallet} colorClass={balanceColor} />
+                </div>
                 <SummaryCard title={TOTALS_IN_LABEL} value={Number(summary.income).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} symbol={baseCurrency.symbol} Icon={TrendingUp} colorClass="text-success" />
                 <SummaryCard title={TOTALS_OUT_LABEL} value={Number(summary.expense).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} symbol={baseCurrency.symbol} Icon={TrendingUp} colorClass="text-destructive" />
             </div>

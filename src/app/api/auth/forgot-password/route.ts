@@ -13,26 +13,22 @@ export async function POST(request: NextRequest) {
       return rateLimitResponse(rl);
     }
 
-    const { identifier } = await request.json();
+    const body = await request.json();
+    const rawEmail = String(body.email ?? body.identifier ?? '').trim().toLowerCase();
 
-    if (!identifier) {
+    if (!rawEmail || !rawEmail.includes('@')) {
       return NextResponse.json(
-        { error: 'Phone number or email is required' },
+        { error: 'A valid email address is required' },
         { status: 400 }
       );
     }
 
-    const isEmail = identifier.includes('@');
-
-    const user = await prisma.user.findFirst({
-      where: isEmail
-        ? { email: identifier.toLowerCase() }
-        : { phone: identifier },
+    const user = await prisma.user.findUnique({
+      where: { email: rawEmail },
       select: {
         id: true,
         email: true,
         name: true,
-        phone: true,
       },
     });
 

@@ -12,7 +12,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 
 export default function ForgotPasswordPage() {
     const router = useRouter();
-    const [identifier, setIdentifier] = useState('');
+    const [email, setEmail] = useState('');
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState('');
     const [success, setSuccess] = useState(false);
@@ -27,14 +27,14 @@ export default function ForgotPasswordPage() {
             const response = await fetch('/api/auth/forgot-password', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ identifier }),
+                body: JSON.stringify({ email: email.trim() }),
             });
 
             const data = await response.json();
             if (!response.ok) throw new Error(data.error || 'Failed to send reset instructions');
 
             setSuccess(true);
-            setIdentifier('');
+            setEmail('');
             setTimeout(() => router.push('/auth/reset-password'), 2000);
         } catch (err) {
             setError(err instanceof Error ? err.message : 'An error occurred');
@@ -44,8 +44,8 @@ export default function ForgotPasswordPage() {
     };
 
     return (
-        <div className="min-h-screen flex items-center justify-center px-6 sm:px-12 py-10 sm:py-16 bg-background">
-            <div className="w-full max-w-[420px]">
+        <div className="min-h-dvh flex flex-col px-6 sm:px-12 pt-[calc(2rem+env(safe-area-inset-top))] pb-[calc(2rem+env(safe-area-inset-bottom))] bg-background">
+            <div className="mx-auto my-auto w-full max-w-[420px]">
                 {/* Brand */}
                 <div className="flex items-center gap-3 mb-10">
                     <div className="w-9 h-9 rounded-[5px] border border-border flex items-center justify-center overflow-hidden bg-card">
@@ -66,7 +66,7 @@ export default function ForgotPasswordPage() {
                     Forgot your password?
                 </h1>
                 <p className="text-sm text-muted-foreground mb-8">
-                    Enter the email or phone number on your account. We&apos;ll send a reset code to your email address.
+                    Enter the email address on your account. We&apos;ll send a reset code and link to your email.
                 </p>
 
                 {error && (
@@ -84,17 +84,19 @@ export default function ForgotPasswordPage() {
 
                 <form onSubmit={handleSubmit} className="flex flex-col gap-4">
                     <div className="space-y-1.5">
-                        <Label htmlFor="identifier" className="text-xs text-muted-foreground tracking-[0.02em]">
-                            Email or phone
+                        <Label htmlFor="email" className="text-xs text-muted-foreground tracking-[0.02em]">
+                            Email address
                         </Label>
                         <Input
-                            id="identifier"
-                            name="identifier"
-                            placeholder="email@example.com or 0241234567"
+                            id="email"
+                            name="email"
+                            type="email"
+                            autoComplete="email"
+                            placeholder="email@example.com"
                             autoFocus
                             required
-                            value={identifier}
-                            onChange={(e) => setIdentifier(e.target.value)}
+                            value={email}
+                            onChange={(e) => setEmail(e.target.value)}
                             disabled={loading || success}
                         />
                     </div>
@@ -103,7 +105,7 @@ export default function ForgotPasswordPage() {
                         type="submit"
                         size="lg"
                         className="mt-2 w-full font-medium"
-                        disabled={loading || success || !identifier}
+                        disabled={loading || success || !email.trim()}
                     >
                         {loading ? 'Sending…' : 'Send reset code'}
                     </Button>

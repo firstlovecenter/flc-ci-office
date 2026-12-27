@@ -61,6 +61,11 @@ export function isBankAccount(level: string | null | undefined): boolean {
     return level === 'COUNCIL';
 }
 
+/** Bank accounts can be created without an assigned holder; church units still require a leader. */
+export function requiresLeaderOnCreate(level: string | null | undefined): boolean {
+    return !isBankAccount(level);
+}
+
 /**
  * Display label for a DB level.
  * Org units → church tier (HQ / Oversight / Campus).

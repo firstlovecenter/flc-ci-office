@@ -160,7 +160,7 @@ function PaletteBody({ close }: { close: () => void }) {
                 <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/40 backdrop-blur-sm data-[state=open]:animate-in data-[state=open]:fade-in-0" />
                 <DialogPrimitive.Content
                     onKeyDown={onKeyDown}
-                    className="fixed left-1/2 top-[12vh] z-50 w-[calc(100%-2rem)] max-w-xl -translate-x-1/2 overflow-hidden rounded-2xl border border-border bg-popover shadow-2xl"
+                    className="fixed left-1/2 top-[max(10dvh,calc(env(safe-area-inset-top)+0.75rem))] z-50 w-[calc(100%-1.5rem)] max-w-xl -translate-x-1/2 overflow-hidden rounded-2xl border border-border bg-popover shadow-2xl"
                 >
                     <DialogPrimitive.Title className="sr-only">Search</DialogPrimitive.Title>
                     <DialogPrimitive.Description className="sr-only">Jump to a page, or find a person, church or transaction.</DialogPrimitive.Description>
@@ -180,7 +180,7 @@ function PaletteBody({ close }: { close: () => void }) {
                         />
                         <kbd className="rounded-md border border-border bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">Esc</kbd>
                     </div>
-                    <div ref={listRef} id="palette-list" role="listbox" className="max-h-[min(60vh,420px)] overflow-y-auto p-2">
+                    <div ref={listRef} id="palette-list" role="listbox" className="max-h-[min(55dvh,420px)] overflow-y-auto p-2">
                         {rows.length === 0 && !searching && (
                             <p className="px-3 py-8 text-center text-sm text-muted-foreground">
                                 Nothing matches “{query}”. Try a name, a church, or part of a description.

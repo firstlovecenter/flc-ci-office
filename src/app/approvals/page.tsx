@@ -210,10 +210,10 @@ function ApprovalsQueue() {
             />
 
             {/* Queue summary */}
-            <div className="mb-6 grid grid-cols-3 gap-2 sm:gap-3">
+            <div className="mb-5 grid grid-cols-2 gap-2 sm:mb-6 sm:grid-cols-3 sm:gap-3">
                 <SummaryTile label="Waiting for you" value={loading ? '—' : String(byTab.PENDING.length)} hint={oldest ? `Oldest has waited ${waited(oldest.createdAt, now)}` : 'Nothing waiting'} />
-                <SummaryTile label="Requested in total" value={loading ? '—' : `₵${formatNumber(sumMoney(byTab.PENDING.map(t => t.amount)))}`} hint="Across all waiting requests" />
                 <SummaryTile label="Over 2 days" value={loading ? '—' : String(stale)} hint={stale ? 'These are holding up a church' : 'None — well done'} tone={stale ? 'warning' : undefined} />
+                <SummaryTile className="col-span-2 sm:col-span-1 sm:order-2" label="Requested in total" value={loading ? '—' : `₵${formatNumber(sumMoney(byTab.PENDING.map(t => t.amount)))}`} hint="Across all waiting requests" />
             </div>
 
             <div className="mb-3 flex flex-col gap-3">
@@ -443,9 +443,9 @@ function ApprovalsQueue() {
     );
 }
 
-function SummaryTile({ label, value, hint, tone }: { label: string; value: string; hint: string; tone?: 'warning' }) {
+function SummaryTile({ label, value, hint, tone, className }: { label: string; value: string; hint: string; tone?: 'warning'; className?: string }) {
     return (
-        <div className={cn('min-w-0 rounded-2xl border bg-card p-3 shadow-xs sm:p-4', tone === 'warning' ? 'border-warning/30' : 'border-border')}>
+        <div className={cn('min-w-0 rounded-2xl border bg-card p-3 shadow-xs sm:p-4', tone === 'warning' ? 'border-warning/30' : 'border-border', className)}>
             <p className="truncate text-[11px] font-medium text-muted-foreground sm:text-xs">{label}</p>
             <p className={cn('mt-1 truncate text-base font-semibold tabular-nums tracking-tight sm:text-2xl', tone === 'warning' ? 'text-warning' : 'text-foreground')}>{value}</p>
             <p className="mt-0.5 hidden text-xs text-muted-foreground sm:block">{hint}</p>

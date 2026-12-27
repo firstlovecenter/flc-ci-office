@@ -66,7 +66,7 @@ function LoginForm() {
     };
 
     return (
-        <div className="min-h-screen flex bg-background">
+        <div className="min-h-dvh flex bg-background">
             {/* Left — institutional canvas (hidden on mobile) */}
             <div
                 className="hidden md:flex flex-[1.05] relative overflow-hidden flex-col justify-between p-12 lg:p-16"
@@ -165,8 +165,8 @@ function LoginForm() {
             </div>
 
             {/* Right — sign-in panel */}
-            <div className="flex-1 flex items-center justify-center px-6 sm:px-12 py-10 sm:py-16 bg-background">
-                <div className="w-full max-w-[420px]">
+            <div className="flex-1 flex flex-col px-6 sm:px-12 pt-[calc(2rem+env(safe-area-inset-top))] pb-[calc(2rem+env(safe-area-inset-bottom))] bg-background">
+                <div className="mx-auto my-auto w-full max-w-[420px]">
                     {/* Mobile brand */}
                     <div className="flex md:hidden items-center gap-3 mb-10">
                         <div className="w-9 h-9 rounded-[5px] border border-border flex items-center justify-center overflow-hidden bg-card">
@@ -302,7 +302,7 @@ function LoginForm() {
 
 export default function LoginPage() {
     return (
-        <Suspense fallback={<div className="min-h-screen bg-background" />}>
+        <Suspense fallback={<div className="min-h-dvh bg-background" />}>
             <LoginForm />
         </Suspense>
     );

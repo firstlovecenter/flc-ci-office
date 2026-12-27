@@ -79,10 +79,14 @@ export default function PullToRefresh({ children, onRefresh }: PullToRefreshProp
     const rotation = (pullDistance / PULL_THRESHOLD) * 360;
 
     return (
-        <div ref={containerRef} className="relative min-h-screen">
+        <div ref={containerRef} className="relative min-h-dvh">
             <div
                 className="fixed top-0 left-0 right-0 z-[9999] flex items-center justify-center bg-background overflow-hidden"
-                style={{ height: pullDistance, transition: isPulling ? 'none' : 'height 0.3s ease-out' }}
+                style={{
+                    height: pullDistance,
+                    paddingTop: pullDistance > 0 ? 'env(safe-area-inset-top)' : undefined,
+                    transition: isPulling ? 'none' : 'height 0.3s ease-out',
+                }}
             >
                 {pullDistance > 10 && (
                     <div className="flex flex-col items-center gap-1">
@@ -95,7 +99,12 @@ export default function PullToRefresh({ children, onRefresh }: PullToRefreshProp
                     </div>
                 )}
             </div>
-            <div style={{ transform: `translateY(${pullDistance}px)`, transition: isPulling ? 'none' : 'transform 0.3s ease-out' }}>
+            <div
+                style={{
+                    transform: pullDistance > 0 ? `translateY(${pullDistance}px)` : undefined,
+                    transition: isPulling ? 'none' : 'transform 0.3s ease-out',
+                }}
+            >
                 {children}
             </div>
         </div>

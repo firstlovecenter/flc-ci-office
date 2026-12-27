@@ -144,7 +144,7 @@ export default function EditOrganisationDialog({ open, onClose, organisation, or
         if (!name.trim()) { setError(editingAccount ? 'Account name is required' : 'Church name is required'); return; }
         setSaving(true); setError('');
         try {
-            const r = await fetch(`/api/organisations/${organisation.id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, level: editingAccount ? 'COUNCIL' : level, parentId: parentId || null, leaderId: leaderId || undefined, adminId: !editingAccount && ADMIN_LEVELS.includes(level) ? (adminId || null) : undefined, publicFormEnabled: level === 'CAMPUS' ? publicFormEnabled : undefined, accountType: editingAccount ? accountType : null }) });
+            const r = await fetch(`/api/organisations/${organisation.id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, level: editingAccount ? 'COUNCIL' : level, parentId: parentId || null, leaderId: editingAccount ? (leaderId || null) : (leaderId || undefined), adminId: !editingAccount && ADMIN_LEVELS.includes(level) ? (adminId || null) : undefined, publicFormEnabled: level === 'CAMPUS' ? publicFormEnabled : undefined, accountType: editingAccount ? accountType : null }) });
             if (!r.ok) { const d = await r.json(); throw new Error(d.error || (editingAccount ? 'Failed to update account' : 'Failed to update church')); }
             onSave(); onClose();
         } catch (e: any) { setError(e.message || 'Error saving'); }
@@ -154,7 +154,7 @@ export default function EditOrganisationDialog({ open, onClose, organisation, or
     return (
         <>
             <Dialog open={open} onOpenChange={v => { if (!v) onClose(); }}>
-                <DialogContent className="max-w-sm max-h-[90vh] overflow-y-auto">
+                <DialogContent className="max-w-sm">
                     <DialogHeader><DialogTitle>{editingAccount ? 'Edit account' : 'Edit church'}</DialogTitle></DialogHeader>
                     <div className="flex flex-col gap-4 py-2">
                         {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
@@ -201,15 +201,26 @@ export default function EditOrganisationDialog({ open, onClose, organisation, or
                         </div>
 
                         <div className="space-y-1.5">
-                            <Label>{editingAccount ? 'Holder' : 'Leader'}</Label>
-                            <Select value={leaderId} onValueChange={setLeaderId} disabled={usersLoading}>
-                                <SelectTrigger><SelectValue placeholder={editingAccount ? 'Select holder' : 'Select leader'} /></SelectTrigger>
+                            <Label>{editingAccount ? 'Holder (Optional)' : 'Leader'}</Label>
+                            <Select
+                                value={editingAccount ? (leaderId || 'none') : leaderId}
+                                onValueChange={v => setLeaderId(editingAccount && v === 'none' ? '' : v)}
+                                disabled={usersLoading}
+                            >
+                                <SelectTrigger><SelectValue placeholder={editingAccount ? 'No holder' : 'Select leader'} /></SelectTrigger>
                                 <SelectContent>
+                                    {editingAccount && <SelectItem value="none">No holder</SelectItem>}
                                     {currentLeader && <SelectItem value={currentLeader.id}>{currentLeader.name || currentLeader.email} (Current)</SelectItem>}
                                     {users.filter(u => u.id !== currentLeader?.id).map((u: any) => <SelectItem key={u.id} value={u.id}>{u.name || u.email} {u.title ? `(${u.title})` : ''} — {u.phone}</SelectItem>)}
                                 </SelectContent>
                             </Select>
-                            {currentLeader && leaderId !== currentLeader.id && leaderId && <p className="text-xs text-warning">Warning: Changing this person will revoke the current person&apos;s access.</p>}
+                            {currentLeader && leaderId !== currentLeader.id && (
+                                <p className="text-xs text-warning">
+                                    {leaderId
+                                        ? "Warning: Changing this person will revoke the current person's access."
+                                        : "Warning: Removing this person will revoke the current person's access."}
+                                </p>
+                            )}
                         </div>
 
                         {!editingAccount && ADMIN_LEVELS.includes(level) && (

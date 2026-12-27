@@ -82,39 +82,11 @@ export async function PUT(request: NextRequest) {
 async function seedTemplates() {
     const defaultTemplates = [
         {
-            key: 'first_role_assignment',
-            name: 'First Role Assignment',
-            description: 'Sent when user gets their first role and needs to set password',
-            template: 'Welcome {{userName}}! You\'ve been assigned as {{role}} for {{organisation}}. Set your password here: {{resetLink}}',
-            variables: ['userName', 'role', 'organisation', 'resetLink'],
-        },
-        {
-            key: 'role_assignment',
-            name: 'Role Assignment',
-            description: 'Sent when user role is updated',
-            template: 'CI Office: Hello {{userName}}, your role has been updated to {{role}} for {{organisation}}.',
-            variables: ['userName', 'role', 'organisation'],
-        },
-        {
             key: 'transaction_notification',
             name: 'Transaction Notification',
             description: 'Sent when transaction status changes',
             template: 'CI Office: {{userName}}, your {{type}} transaction of {{amount}} is now {{status}}.',
             variables: ['userName', 'type', 'amount', 'status'],
-        },
-        {
-            key: 'department_alert',
-            name: 'Church alert',
-            description: 'Sent for church-wide announcements',
-            template: 'CI Office - {{organisationName}}: {{message}}',
-            variables: ['organisationName', 'message'],
-        },
-        {
-            key: 'week_lock_notification',
-            name: 'Week Lock Notification',
-            description: 'Sent when a week is locked',
-            template: 'CI Office: Hello {{userName}}, Week {{weekNumber}} has been locked. No further changes can be made to transactions for this week.',
-            variables: ['userName', 'weekNumber'],
         },
         {
             key: 'approval_reminder',
