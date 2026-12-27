@@ -1,7 +1,6 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { getServerSession } from 'next-auth';
-import { authOptions } from '@/lib/auth';
+import { getApiSession } from '@/lib/auth';
 import { sendSms } from '@/lib/sms';
 import { generatePublicExpenseRequestSms, generatePublicExpenseLeaderSubmittedSms } from '@/lib/sms-templates';
 import { formatTimeInExpenseWindowTimeZone, getExpenseWindowStatus } from '@/lib/expense-window';
@@ -24,7 +23,7 @@ async function resolveCampusAdminOrgId(session: any): Promise<string | undefined
 // - CAMPUS_ADMIN: requests for own campus
 // - SUPERADMIN: all public expense requests
 export async function GET(request: Request) {
-    const session = await getServerSession(authOptions);
+    const session = await getApiSession();
     if (!session) return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
 
     const userRoles = Array.isArray(session.user.roles)

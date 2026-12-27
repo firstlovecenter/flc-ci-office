@@ -1,7 +1,6 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { getServerSession } from 'next-auth';
-import { authOptions, getFlcAccessToken } from '@/lib/auth';
+import { getApiSession, getFlcAccessToken } from '@/lib/auth';
 import { getDescendantOrganisationIds } from '@/lib/organisations';
 import { validateRoleAssignment } from '@/lib/roleValidation';
 import {
@@ -20,7 +19,7 @@ export const dynamic = 'force-dynamic';
 const ADMIN_ROLES = ['SUPERADMIN', 'DENOMINATION_ADMIN', 'OVERSIGHT_ADMIN', 'CAMPUS_ADMIN'];
 
 export async function GET(request: Request) {
-    const session = await getServerSession(authOptions);
+    const session = await getApiSession();
 
     if (!session) {
         return new NextResponse('Unauthorized', { status: 401 });
@@ -110,7 +109,7 @@ export async function GET(request: Request) {
  * Local manual user creation and local passwords are no longer supported.
  */
 export async function POST(request: Request) {
-    const session = await getServerSession(authOptions);
+    const session = await getApiSession();
 
     if (!session) {
         return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });

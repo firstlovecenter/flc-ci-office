@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getServerSession } from 'next-auth';
-import { authOptions } from '@/lib/auth';
+import { getApiSession } from '@/lib/auth';
 import { getExpenseWindowForOrganisation } from '@/lib/expense-window-settings';
 
 export const dynamic = 'force-dynamic';
@@ -11,7 +10,7 @@ export const dynamic = 'force-dynamic';
  * The public request form gets campus windows from /api/public-expense/campuses.
  */
 export async function GET(request: NextRequest) {
-    const session = await getServerSession(authOptions);
+    const session = await getApiSession();
     if (!session?.user) {
         return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
     }

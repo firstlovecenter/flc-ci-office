@@ -1,7 +1,6 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { getServerSession } from 'next-auth';
-import { authOptions } from '@/lib/auth';
+import { getApiSession } from '@/lib/auth';
 import crypto from 'crypto';
 import { getCurrentWeek, formatNumber } from '@/lib/utils';
 import { sendSms } from '@/lib/sms';
@@ -35,7 +34,7 @@ export async function PATCH(
     request: Request,
     { params }: { params: Promise<{ id: string }> }
 ) {
-    const session = await getServerSession(authOptions);
+    const session = await getApiSession();
 
     if (!session) {
         return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
@@ -267,7 +266,7 @@ export async function GET(
     request: Request,
     { params }: { params: Promise<{ id: string }> }
 ) {
-    const session = await getServerSession(authOptions);
+    const session = await getApiSession();
     if (!session) return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
 
     if (!hasCampusAdminAccess(session)) {

@@ -1,6 +1,5 @@
 import { NextResponse } from 'next/server';
-import { getServerSession } from 'next-auth';
-import { authOptions } from '@/lib/auth';
+import { getApiSession } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 import { getDescendantOrganisationIds } from '@/lib/organisations';
 import { getOverdueUnreceiptedApprovals, RECEIPT_ENFORCEMENT_START_DATE } from '@/lib/receipt-compliance';
@@ -21,7 +20,7 @@ const ADMIN_ROLES = ['SUPERADMIN', 'DENOMINATION_ADMIN', 'OVERSIGHT_ADMIN', 'CAM
  */
 export async function GET() {
     try {
-        const session = await getServerSession(authOptions);
+        const session = await getApiSession();
         if (!session?.user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
         const role = (session.user.role || '').toUpperCase();

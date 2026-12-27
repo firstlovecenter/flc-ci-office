@@ -1,7 +1,6 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { getServerSession } from 'next-auth';
-import { authOptions } from '@/lib/auth';
+import { getApiSession } from '@/lib/auth';
 import { hasOrganisationAccess } from '@/lib/organisations';
 import { canAdministerOrganisation } from '@/lib/roles';
 import { getOrganisationApprovedBalance } from '@/lib/balance';
@@ -35,7 +34,7 @@ const fmt = (v: unknown) =>
  * transaction records.
  */
 export async function POST(request: Request) {
-    const session = await getServerSession(authOptions);
+    const session = await getApiSession();
     if (!session) return new NextResponse('Unauthorized', { status: 401 });
 
     if (!canAdministerOrganisation(session.user.role)) {

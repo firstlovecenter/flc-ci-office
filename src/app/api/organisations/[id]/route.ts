@@ -1,7 +1,6 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { getServerSession } from 'next-auth';
-import { authOptions, getFlcAccessToken } from '@/lib/auth';
+import { getApiSession, getFlcAccessToken } from '@/lib/auth';
 import { hasOrganisationAccess, getLeaderRoleForLevel, getAdminRoleForLevel } from '@/lib/organisations';
 import { canAdministerOrganisation } from '@/lib/roles';
 import { validateParentChild, validateAccountTypeForLevel, isBankAccount } from '@/lib/org-model';
@@ -23,7 +22,7 @@ export async function GET(
     request: Request,
     context: { params: Promise<{ id: string }> }
 ) {
-    const session = await getServerSession(authOptions);
+    const session = await getApiSession();
 
     if (!session) {
         return new NextResponse('Unauthorized', { status: 401 });
@@ -99,7 +98,7 @@ export async function PUT(
     request: Request,
     context: { params: Promise<{ id: string }> }
 ) {
-    const session = await getServerSession(authOptions);
+    const session = await getApiSession();
 
     if (!session) {
         return new NextResponse('Unauthorized', { status: 401 });
@@ -646,7 +645,7 @@ export async function DELETE(
     request: Request,
     context: { params: Promise<{ id: string }> }
 ) {
-    const session = await getServerSession(authOptions);
+    const session = await getApiSession();
 
     if (!session) {
         return new NextResponse('Unauthorized', { status: 401 });

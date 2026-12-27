@@ -152,12 +152,15 @@ export function proxy(request: NextRequest) {
     return NextResponse.next();
   }
 
-  // Check for NextAuth session token
+  // Check for NextAuth session token or Bearer JWT (for native FL One API calls)
   const token =
     request.cookies.get('next-auth.session-token')?.value ||
     request.cookies.get('__Secure-next-auth.session-token')?.value;
 
-  if (!token) {
+  const authHeader = request.headers.get('authorization')?.trim() || '';
+  const hasBearer = pathname.startsWith('/api/') && /^bearer\s+\S+/i.test(authHeader);
+
+  if (!token && !hasBearer) {
     // For API routes, return 401 instead of redirect
     if (pathname.startsWith('/api/')) {
       return NextResponse.json(

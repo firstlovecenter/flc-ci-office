@@ -1,7 +1,6 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { getServerSession } from 'next-auth';
-import { authOptions } from '@/lib/auth';
+import { getApiSession } from '@/lib/auth';
 import crypto from 'crypto';
 import { hasOrganisationAccess } from '@/lib/organisations';
 import { sendSms } from '@/lib/sms';
@@ -16,7 +15,7 @@ export async function PUT(
     request: Request,
     context: { params: Promise<{ id: string }> }
 ) {
-    const session = await getServerSession(authOptions);
+    const session = await getApiSession();
 
     if (!session) {
         return new NextResponse('Unauthorized', { status: 401 });
@@ -214,7 +213,7 @@ export async function PATCH(
     request: Request,
     context: { params: Promise<{ id: string }> }
 ) {
-    const session = await getServerSession(authOptions);
+    const session = await getApiSession();
 
     if (!session) {
         return new NextResponse('Unauthorized', { status: 401 });
@@ -680,7 +679,7 @@ export async function DELETE(
     request: Request,
     context: { params: Promise<{ id: string }> }
 ) {
-    const session = await getServerSession(authOptions);
+    const session = await getApiSession();
 
     if (!session) {
         return new NextResponse('Unauthorized', { status: 401 });

@@ -1,7 +1,6 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { getServerSession } from 'next-auth';
-import { authOptions } from '@/lib/auth';
+import { getApiSession } from '@/lib/auth';
 import { getDescendantOrganisationIds } from '@/lib/organisations';
 import { getAppCurrency } from '@/lib/currency';
 import { getISOWeek, getISOWeekYear, subWeeks } from 'date-fns';
@@ -11,7 +10,7 @@ import { toDecimal, moneyToString, type Money } from '@/lib/money';
 export const dynamic = 'force-dynamic';
 
 export async function GET(request: Request) {
-    const session = await getServerSession(authOptions);
+    const session = await getApiSession();
 
     if (!session) {
         return new NextResponse('Unauthorized', { status: 401 });

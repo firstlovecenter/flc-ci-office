@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getServerSession } from 'next-auth';
-import { authOptions } from '@/lib/auth';
+import { getApiSession } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 import { getAppCurrency } from '@/lib/currency';
 
@@ -9,7 +8,7 @@ export const dynamic = 'force-dynamic';
 
 export async function GET(_request: NextRequest) {
     try {
-        const session = await getServerSession(authOptions);
+        const session = await getApiSession();
         if (!session?.user?.email) {
             return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
         }
@@ -79,7 +78,7 @@ export async function GET(_request: NextRequest) {
 
 /** Currency is hardcoded to GHS — PATCH no longer changes base currency. */
 export async function PATCH(_request: NextRequest) {
-    const session = await getServerSession(authOptions);
+    const session = await getApiSession();
     if (!session?.user?.email) {
         return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }

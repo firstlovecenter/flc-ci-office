@@ -1,8 +1,10 @@
-import { NextAuthOptions } from 'next-auth';
+import { NextAuthOptions, getServerSession, type Session } from 'next-auth';
 import { getToken } from 'next-auth/jwt';
+import { headers } from 'next/headers';
 import type { NextRequest } from 'next/server';
 import CredentialsProvider from 'next-auth/providers/credentials';
 import { prisma, getWorkerCtx } from '@/lib/prisma';
+import { extractBearerToken, resolveBearerSession } from '@/lib/bearer-auth';
 import {
   getGraphMemberByEmailOrId,
   isFlcGraphConfigured,
@@ -23,8 +25,11 @@ function decodeJwtPayload(accessToken: string | null): Record<string, unknown> |
   }
 }
 
-/** Server-only helper to retrieve the caller's FLC Auth JWT from the NextAuth cookie. */
+/** Server-only helper to retrieve the caller's FLC Auth JWT from Bearer header or NextAuth cookie. */
 export async function getFlcAccessToken(req: NextRequest | Request): Promise<string | null> {
+  const bearer = extractBearerToken(req.headers.get('authorization'));
+  if (bearer) return bearer;
+
   try {
     const token = await getToken({
       req: req as NextRequest,
@@ -36,6 +41,32 @@ export async function getFlcAccessToken(req: NextRequest | Request): Promise<str
   } catch {
     return null;
   }
+}
+
+/**
+ * Unified session resolver for API routes: accepts either a native FL One
+ * `Authorization: Bearer <FLC JWT>` header or the web NextAuth cookie session.
+ * If a Bearer header is present, it is evaluated fail-closed without falling
+ * back to cookies.
+ */
+export async function getApiSession(req?: Request | NextRequest): Promise<Session | null> {
+  let authHeader: string | null = null;
+  if (req) {
+    authHeader = req.headers.get('authorization');
+  } else {
+    try {
+      const h = await headers();
+      authHeader = h.get('authorization');
+    } catch {
+      authHeader = null;
+    }
+  }
+
+  if (authHeader && /^bearer\s+/i.test(authHeader.trim())) {
+    return resolveBearerSession(authHeader, loadAuthClaimsForRequest);
+  }
+
+  return getServerSession(authOptions);
 }
 
 interface VerifiedAuthResult {
@@ -215,7 +246,7 @@ async function loadAuthClaimsFromDb(userId: string): Promise<AuthClaims> {
  */
 const claimsByRequest = new WeakMap<object, Map<string, Promise<AuthClaims>>>();
 
-function loadAuthClaimsForRequest(userId: string): Promise<AuthClaims> {
+export function loadAuthClaimsForRequest(userId: string): Promise<AuthClaims> {
   const requestKey = getWorkerCtx();
   if (!requestKey) return loadAuthClaimsFromDb(userId);
 

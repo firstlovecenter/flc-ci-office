@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getServerSession } from 'next-auth';
-import { authOptions, getFlcAccessToken } from '@/lib/auth';
+import { getApiSession, getFlcAccessToken } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 import {
   FlcGraphError,
@@ -104,7 +103,7 @@ async function syncProfileFromGraph(req: NextRequest, userId: string) {
 // Get user profile
 export async function GET() {
   try {
-    const session = await getServerSession(authOptions);
+    const session = await getApiSession();
 
     if (!session?.user?.id) {
       return new NextResponse('Unauthorized', { status: 401 });
@@ -128,7 +127,7 @@ export async function GET() {
 // Sync caller's own profile from FLC Member Graph
 export async function POST(req: NextRequest) {
   try {
-    const session = await getServerSession(authOptions);
+    const session = await getApiSession();
     if (!session?.user?.id) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
@@ -144,7 +143,7 @@ export async function POST(req: NextRequest) {
 // Update phone number (synced to FLC Identity Graph) or trigger Graph profile sync
 export async function PATCH(req: NextRequest) {
   try {
-    const session = await getServerSession(authOptions);
+    const session = await getApiSession();
 
     if (!session?.user?.id) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });

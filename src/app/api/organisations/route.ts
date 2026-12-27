@@ -1,8 +1,7 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { OrganisationLevel } from '@prisma/client';
-import { getServerSession } from 'next-auth';
-import { authOptions, getFlcAccessToken } from '@/lib/auth';
+import { getApiSession, getFlcAccessToken } from '@/lib/auth';
 
 import { getDescendantOrganisationIds, canCreateOrganisationLevel, canCreateAccount, getLeaderRoleForLevel, getAdminRoleForLevel } from '@/lib/organisations';
 import { validateParentChild, validateAccountTypeForLevel, isBankAccount, requiresLeaderOnCreate } from '@/lib/org-model';
@@ -21,7 +20,7 @@ import type { AccountType, Role } from '@prisma/client';
 export const dynamic = 'force-dynamic';
 
 export async function GET(request: Request) {
-    const session = await getServerSession(authOptions);
+    const session = await getApiSession();
 
     if (!session) {
         return new NextResponse('Unauthorized', { status: 401 });
@@ -145,7 +144,7 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-    const session = await getServerSession(authOptions);
+    const session = await getApiSession();
 
     if (!session) {
         return new NextResponse('Unauthorized', { status: 401 });

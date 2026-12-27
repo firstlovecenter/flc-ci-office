@@ -1,6 +1,5 @@
 import { NextResponse } from 'next/server';
-import { getServerSession } from 'next-auth';
-import { authOptions, getFlcAccessToken } from '@/lib/auth';
+import { getApiSession, getFlcAccessToken } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 import {
   FlcGraphError,
@@ -13,7 +12,7 @@ export const dynamic = 'force-dynamic';
 const ADMIN_ROLES = ['SUPERADMIN', 'DENOMINATION_ADMIN', 'OVERSIGHT_ADMIN', 'CAMPUS_ADMIN'];
 
 export async function GET(request: Request) {
-  const session = await getServerSession(authOptions);
+  const session = await getApiSession();
   if (!session) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }

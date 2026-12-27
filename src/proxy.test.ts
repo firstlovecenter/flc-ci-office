@@ -58,3 +58,23 @@ describe('maintenance gate', () => {
         expect((await run('/auth/login')).status).not.toBe(503);
     });
 });
+
+describe('API bearer gate', () => {
+    beforeEach(() => { process.env.MAINTENANCE_MODE = '0'; });
+
+    it('allows /api/* requests with a Bearer header through for route-level verification', async () => {
+        const { proxy } = await import('./proxy');
+        const { NextRequest } = await import('next/server');
+        const req = new NextRequest(new URL('/api/transactions', 'https://example.test'), {
+            headers: { Authorization: 'Bearer fake.jwt.token' },
+        });
+        expect(proxy(req).status).toBe(200);
+    });
+
+    it('still blocks /api/* requests with no cookie and no Bearer token', async () => {
+        const { proxy } = await import('./proxy');
+        const { NextRequest } = await import('next/server');
+        const req = new NextRequest(new URL('/api/transactions', 'https://example.test'));
+        expect(proxy(req).status).toBe(401);
+    });
+});
