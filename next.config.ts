@@ -155,7 +155,7 @@ const nextConfig: NextConfig = {
   },
   // Optimize output
   outputFileTracingIncludes: {
-    '/api/**/*': ['./prisma/schema.prisma'],
+    '/api/**/*': ['./prisma/schema.prisma', './node_modules/pg-cloudflare/dist/**/*'],
   },
 };
 
