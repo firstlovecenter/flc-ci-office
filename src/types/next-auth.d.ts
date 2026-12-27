@@ -36,6 +36,8 @@ declare module 'next-auth' {
             role: string;
             organisationId: string;
         } | null;
+        flcAccessToken?: string;
+        flcAuthUserId?: string;
     }
 }
 
@@ -54,6 +56,8 @@ declare module 'next-auth/jwt' {
             organisationId: string;
         } | null;
         loginAt?: number;
+        flcAccessToken?: string;
+        flcAuthUserId?: string;
         // Impersonation fields
         isImpersonating?: boolean;
         originalAdminId?: string;

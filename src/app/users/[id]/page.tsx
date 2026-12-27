@@ -13,6 +13,7 @@ import EditUserDialog from '@/components/EditUserDialog';
 
 interface UserDetail {
     id: string; title: string | null; name: string | null; email: string; phone: string | null; image: string | null;
+    graphMemberId?: string | null;
     archived: boolean;
     organisation: { id: string; name: string; level: string } | null;
     userRoles?: Array<{ id: string; role: string; organisation: { id: string; name: string; level: string } }>;
@@ -80,8 +81,8 @@ export default function UserDetailPage() {
                             {user.name?.[0]?.toUpperCase() || user.email[0]?.toUpperCase()}
                         </AvatarFallback>
                     </Avatar>
-                    <div className="flex items-center justify-center gap-2">
-                        <p className="text-xl font-bold text-foreground">{user.name || 'No name set'}</p>
+                    <div className="flex items-center justify-center gap-2 flex-wrap">
+                        <p className="text-xl font-bold text-foreground">{user.title ? `${user.title} ` : ''}{user.name || 'No name set'}</p>
                         {user.archived && <Badge variant="warning">Archived</Badge>}
                     </div>
                 </div>

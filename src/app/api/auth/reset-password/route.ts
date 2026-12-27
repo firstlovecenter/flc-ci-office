@@ -1,6 +1,4 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { prisma } from '@/lib/prisma';
-import bcrypt from 'bcryptjs';
 import { validatePassword } from '@/lib/password-validation';
 import { checkRateLimit, rateLimits, getClientIp, rateLimitResponse } from '@/lib/rate-limit';
 
@@ -13,115 +11,74 @@ export async function POST(request: NextRequest) {
       return rateLimitResponse(rl);
     }
 
-    const { token, password } = await request.json();
+    const body = await request.json();
+    const token = typeof body?.token === 'string' ? body.token.trim() : '';
+    const newPassword =
+      typeof body?.newPassword === 'string'
+        ? body.newPassword
+        : typeof body?.password === 'string'
+          ? body.password
+          : '';
 
-    if (!token || !password) {
+    if (!token || !newPassword) {
       return NextResponse.json(
-        { error: 'Token and password are required' },
-        { status: 400 }
+        { error: 'Reset token and new password are required' },
+        { status: 400 },
       );
     }
 
-    // Validate password complexity
-    const passwordCheck = validatePassword(password);
+    const passwordCheck = validatePassword(newPassword);
     if (!passwordCheck.valid) {
       return NextResponse.json(
         { error: passwordCheck.errors.join('. ') },
-        { status: 400 }
+        { status: 400 },
       );
     }
 
-    let passwordReset;
+    // Read at runtime so Cloudflare Workers secrets are always picked up.
+    const authApiUrl = process.env.AUTH_API_URL?.trim().replace(/\/+$/, '').replace(/\/login$/i, '');
+    const authApiKey = process.env.AUTH_API_KEY;
 
-    // If token is 6 characters, it's a code - search by prefix
-    // If token is longer, it's the full token - search exact match
-    if (token.length === 6) {
-      // Find token that starts with this 6-digit code
-      const allResets = await prisma.passwordReset.findMany({
-        where: {
-          used: false,
-          expiresAt: {
-            gt: new Date(), // Not expired
-          },
-        },
-        include: { user: true },
-        orderBy: { createdAt: 'desc' },
-      });
-
-      // Find the one whose token starts with the provided code
-      passwordReset = allResets.find(reset => 
-        reset.token.toUpperCase().startsWith(token.toUpperCase())
-      );
-
-      // OTP code is stricter than link expiry: valid for only 15 minutes from creation.
-      if (passwordReset) {
-        const otpExpiry = new Date(passwordReset.createdAt.getTime() + 15 * 60 * 1000);
-        if (new Date() > otpExpiry) {
-          return NextResponse.json(
-            { error: 'This reset code has expired. Please request a new one.' },
-            { status: 400 }
-          );
-        }
-      }
-    } else {
-      // Full token provided - direct lookup
-      passwordReset = await prisma.passwordReset.findUnique({
-        where: { token },
-        include: { user: true },
-      });
-    }
-
-    if (!passwordReset) {
+    if (!authApiUrl) {
+      console.error('AUTH_API_URL is not configured');
       return NextResponse.json(
-        { error: 'Invalid or expired reset token' },
-        { status: 400 }
+        { error: 'Password reset service is not configured.' },
+        { status: 503 },
       );
     }
 
-    // Check if token is already used
-    if (passwordReset.used) {
+    const upstream = await fetch(`${authApiUrl}/reset-password`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(authApiKey ? { 'x-api-key': authApiKey } : {}),
+      },
+      body: JSON.stringify({ token, newPassword }),
+    });
+
+    const data = await upstream.json().catch(() => null);
+
+    if (!upstream.ok) {
+      const errorMessage =
+        (data && typeof data.error === 'string' && data.error) ||
+        (data && typeof data.message === 'string' && data.message) ||
+        'Invalid or expired reset link. Please request a new one.';
       return NextResponse.json(
-        { error: 'This reset link has already been used' },
-        { status: 400 }
+        { error: errorMessage },
+        { status: upstream.status >= 400 && upstream.status < 500 ? upstream.status : 502 },
       );
     }
-
-    // Check if token is expired
-    if (new Date() > passwordReset.expiresAt) {
-      return NextResponse.json(
-        { error: 'This reset link has expired. Please request a new one.' },
-        { status: 400 }
-      );
-    }
-
-    // Hash the new password
-    const hashedPassword = await bcrypt.hash(password, 12);
-
-    // Update user password and mark token as used
-    await prisma.$transaction([
-      prisma.user.update({
-        where: { id: passwordReset.userId },
-        data: { 
-          password: hashedPassword,
-          updatedAt: new Date(),
-        },
-      }),
-      prisma.passwordReset.update({
-        where: { id: passwordReset.id },
-        data: {
-          used: true,
-          usedAt: new Date(),
-        },
-      }),
-    ]);
 
     return NextResponse.json({
-      message: 'Password has been reset successfully. You can now log in with your new password.',
+      message:
+        (data && typeof data.message === 'string' && data.message) ||
+        'Password has been reset successfully. You can now sign in with your new password.',
     });
   } catch (error) {
+    console.error('Reset password proxy error:', error);
     return NextResponse.json(
       { error: 'An error occurred while resetting your password' },
-      { status: 500 }
+      { status: 500 },
     );
   }
 }

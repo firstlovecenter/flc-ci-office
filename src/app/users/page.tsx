@@ -1,13 +1,11 @@
 'use client';
 
-import { useState, useEffect, Suspense, useRef } from 'react';
+import { useState, useEffect, Suspense } from 'react';
 import { useSearchParams } from 'next/navigation';
-import { Users, Plus, Camera, Loader2, ChevronRight, Pencil, UserRound } from 'lucide-react';
+import { Users, Plus, Loader2, ChevronRight, Pencil, UserRound } from 'lucide-react';
 import { useSession } from 'next-auth/react';
 import { useRouter } from 'next/navigation';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
@@ -19,6 +17,7 @@ import { DetailGrid, RecordSheet, SheetSection } from '@/components/ui/record-sh
 import { FilterPills, ListSkeleton, ListToolbar } from '@/components/ui/list-toolbar';
 import { useUrlState } from '@/hooks/useUrlState';
 import EditUserDialog from '@/components/EditUserDialog';
+import GraphMemberPicker, { type PickerSelection } from '@/components/GraphMemberPicker';
 import PageHeader from '@/components/ui/PageHeader';
 
 function UsersPageContent() {
@@ -26,8 +25,6 @@ function UsersPageContent() {
     const router = useRouter();
     const searchParams = useSearchParams();
     const deptParam = searchParams?.get('dept');
-    const fileInputRef = useRef<HTMLInputElement>(null);
-    const pendingImageRef = useRef<File | null>(null);
     const showSuccess = (m: string) => toast.success(m);
     const showError = (m: string) => toast.error(m);
     const [tab, setTab] = useUrlState('status', 'active');
@@ -38,12 +35,12 @@ function UsersPageContent() {
     const [open, setOpen] = useState(false);
     const [editDialogOpen, setEditDialogOpen] = useState(false);
     const [selectedUser, setSelectedUser] = useState<any>(null);
+    const [selectedMember, setSelectedMember] = useState<PickerSelection | null>(null);
     const [loading, setLoading] = useState(true);
     const [submitting, setSubmitting] = useState(false);
     const [error, setError] = useState('');
     const [searchQuery, setSearchQuery] = useState('');
     const [impersonatingUserId, setImpersonatingUserId] = useState<string | null>(null);
-    const [formData, setFormData] = useState({ title: '', name: '', email: '', phone: '', image: '' });
 
     useEffect(() => {
         if (session?.user?.role) {
@@ -94,36 +91,35 @@ function UsersPageContent() {
         } catch (err: any) { showError(err.message || 'Failed to start impersonation'); setImpersonatingUserId(null); }
     };
 
-    const handleImageSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
-        const file = e.target.files?.[0];
-        if (!file) return;
-        if (!file.type.startsWith('image/')) { setError('Please upload an image file'); return; }
-        if (file.size > 5 * 1024 * 1024) { setError('Image must be less than 5MB'); return; }
-        if (formData.image?.startsWith('blob:')) URL.revokeObjectURL(formData.image);
-        setFormData(p => ({ ...p, image: URL.createObjectURL(file) }));
-        pendingImageRef.current = file;
-    };
-
-    const handleSubmit = async (e: React.FormEvent) => {
-        e.preventDefault(); setSubmitting(true); setError('');
+    const handleImport = async (e: React.FormEvent) => {
+        e.preventDefault();
+        if (!selectedMember || selectedMember.type !== 'graph') {
+            setError('Please select a member from the FLC Directory.');
+            return;
+        }
+        setSubmitting(true);
+        setError('');
         try {
-            const res = await fetch('/api/users', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: formData.title, name: formData.name, email: formData.email, phone: formData.phone }) });
-            if (!res.ok) { const t = await res.text(); throw new Error(t || 'Failed to create user'); }
-            const newUser = await res.json();
-            if (pendingImageRef.current && newUser.id) {
-                try {
-                    const fd = new FormData(); fd.append('file', pendingImageRef.current); fd.append('userId', newUser.id);
-                    await fetch('/api/users/upload-image', { method: 'POST', body: fd });
-                } catch { /* non-critical */ }
-                pendingImageRef.current = null;
-            }
-            if (formData.image?.startsWith('blob:')) URL.revokeObjectURL(formData.image);
+            const res = await fetch('/api/users', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    graphMemberId: selectedMember.member.id,
+                    email: selectedMember.member.email,
+                }),
+            });
+            const data = await res.json().catch(() => null);
+            if (!res.ok) throw new Error(data?.error || 'Failed to add user from FLC Directory');
             setOpen(false);
-            setFormData({ title: '', name: '', email: '', phone: '', image: '' });
-            showSuccess('User created');
+            setSelectedMember(null);
+            showSuccess(data?.alreadyExisted ? 'User synced from FLC Directory' : 'User added from FLC Directory');
             fetchUsers();
-        } catch (err: any) { setError(err.message); showError(err.message); }
-        finally { setSubmitting(false); }
+        } catch (err: any) {
+            setError(err.message);
+            showError(err.message);
+        } finally {
+            setSubmitting(false);
+        }
     };
 
     const adminRoles = ['SUPERADMIN', 'DENOMINATION_ADMIN', 'OVERSIGHT_ADMIN', 'CAMPUS_ADMIN'];
@@ -146,7 +142,9 @@ function UsersPageContent() {
                 title="Users"
                 subtitle="Everyone with a role in the churches you oversee."
                 actions={canCreateUsers && (
-                    <Button className="rounded-full" onClick={() => setOpen(true)}><Plus className="mr-1.5 h-4 w-4" />Add user</Button>
+                    <Button className="rounded-full" onClick={() => { setError(''); setSelectedMember(null); setOpen(true); }}>
+                        <Plus className="mr-1.5 h-4 w-4" />Add from FLC Directory
+                    </Button>
                 )}
             />
 
@@ -173,9 +171,9 @@ function UsersPageContent() {
                 <EmptyState
                     icon={<Users />}
                     title={q ? `Nobody matches “${searchQuery}”` : activeTab === 'archived' ? 'No archived users' : 'No users yet'}
-                    description={q ? 'Try part of a name, an email, or a church.' : activeTab === 'archived' ? 'People you archive appear here and can be restored.' : 'People you add appear here once they are created.'}
+                    description={q ? 'Try part of a name, an email, or a church.' : activeTab === 'archived' ? 'People you archive appear here and can be restored.' : 'Add people from the FLC Directory to assign them roles.'}
                     action={q ? <Button variant="outline" size="sm" className="rounded-full" onClick={() => setSearchQuery('')}>Clear search</Button>
-                        : activeTab === 'active' && canCreateUsers ? <Button size="sm" className="rounded-full" onClick={() => setOpen(true)}><Plus className="mr-1.5 h-4 w-4" />Add user</Button> : undefined}
+                        : activeTab === 'active' && canCreateUsers ? <Button size="sm" className="rounded-full" onClick={() => { setError(''); setSelectedMember(null); setOpen(true); }}><Plus className="mr-1.5 h-4 w-4" />Add from FLC Directory</Button> : undefined}
                 />
             ) : (
                 <ul className="divide-y divide-border overflow-hidden rounded-2xl border border-border bg-card shadow-xs">
@@ -234,7 +232,7 @@ function UsersPageContent() {
                                 <AvatarFallback className="text-xl font-semibold">{openUser.name?.[0]?.toUpperCase() || 'U'}</AvatarFallback>
                             </Avatar>
                             <DetailGrid className="flex-1" items={[
-                                { label: 'Phone', value: openUser.phone },
+                                { label: 'Phone', value: openUser.phone || '—' },
                                 { label: 'Email', value: openUser.email },
                             ]} />
                         </div>
@@ -248,7 +246,7 @@ function UsersPageContent() {
                                         </li>
                                     ))}
                                 </ul>
-                            ) : <p className="text-sm text-muted-foreground">No roles yet. Edit this user to give them one.</p>}
+                            ) : <p className="text-sm text-muted-foreground">No roles yet. Open their church or account to assign one.</p>}
                         </SheetSection>
                         <SheetSection title="Account">
                             <DetailGrid items={[
@@ -260,36 +258,47 @@ function UsersPageContent() {
                 )}
             </RecordSheet>
 
-            {/* Create user dialog */}
-            <Dialog open={open} onOpenChange={v => { if (!v) { if (formData.image?.startsWith('blob:')) URL.revokeObjectURL(formData.image); setFormData({ title: '', name: '', email: '', phone: '', image: '' }); pendingImageRef.current = null; } setOpen(v); }}>
+            {/* Add from FLC Directory dialog */}
+            <Dialog open={open} onOpenChange={v => { if (!v) { setSelectedMember(null); setError(''); } setOpen(v); }}>
                 <DialogContent className="max-w-sm">
-                    <DialogHeader><DialogTitle>Create New User</DialogTitle></DialogHeader>
-                    <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+                    <DialogHeader><DialogTitle>Add from FLC Directory</DialogTitle></DialogHeader>
+                    <form onSubmit={handleImport} className="flex flex-col gap-4">
                         {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
-                        {/* Avatar upload */}
-                        <div className="flex justify-center">
-                            <div className="relative">
-                                <Avatar className="w-24 h-24 border border-border">
-                                    {formData.image && <AvatarImage src={formData.image} />}
-                                    <AvatarFallback className="text-2xl font-semibold">{formData.name?.[0]?.toUpperCase() || 'U'}</AvatarFallback>
+                        <p className="text-xs text-muted-foreground">
+                            Search First Love Center members with an email address. Users sign in with their FLC account password.
+                        </p>
+                        <GraphMemberPicker
+                            value={selectedMember}
+                            onChange={(val) => {
+                                setSelectedMember(val);
+                                setError('');
+                            }}
+                            graphOnly
+                            placeholder="Search name or email…"
+                        />
+                        {selectedMember?.type === 'graph' && (
+                            <div className="flex items-center gap-3 rounded-xl border border-border bg-muted/20 p-3">
+                                <Avatar className="size-12 border border-border shrink-0">
+                                    {selectedMember.member.image && <AvatarImage src={selectedMember.member.image} alt="" />}
+                                    <AvatarFallback className="text-base font-semibold">
+                                        {selectedMember.member.fullName[0]?.toUpperCase() || 'U'}
+                                    </AvatarFallback>
                                 </Avatar>
-                                <label className="absolute bottom-0 right-0 w-7 h-7 rounded-full bg-primary text-primary-foreground flex items-center justify-center cursor-pointer shadow">
-                                    <Camera className="h-3.5 w-3.5" />
-                                    <input ref={fileInputRef} type="file" accept="image/*" hidden onChange={handleImageSelect} />
-                                </label>
+                                <div className="min-w-0 flex-1">
+                                    <p className="truncate text-sm font-semibold text-foreground">
+                                        {selectedMember.member.title ? `${selectedMember.member.title} ` : ''}
+                                        {selectedMember.member.fullName}
+                                    </p>
+                                    <p className="truncate text-xs text-muted-foreground">{selectedMember.member.email}</p>
+                                    <p className="truncate text-xs text-muted-foreground">{selectedMember.member.phone || 'No phone number'}</p>
+                                </div>
                             </div>
-                        </div>
-                        <div className="space-y-1.5"><Label>Title (Optional)</Label><Input placeholder="e.g., Rev., Dr., Pastor" value={formData.title} onChange={e => setFormData(p => ({ ...p, title: e.target.value }))} /></div>
-                        <div className="space-y-1.5"><Label>Name <span className="text-destructive">*</span></Label><Input required value={formData.name} onChange={e => setFormData(p => ({ ...p, name: e.target.value }))} /></div>
-                        <div className="space-y-1.5"><Label>Email <span className="text-destructive">*</span></Label><Input type="email" required value={formData.email} onChange={e => setFormData(p => ({ ...p, email: e.target.value }))} /></div>
-                        <div className="space-y-1.5">
-                            <Label>Phone Number <span className="text-destructive">*</span></Label>
-                            <Input type="tel" required value={formData.phone} onChange={e => setFormData(p => ({ ...p, phone: e.target.value }))} placeholder="e.g., 0241234567" />
-                            <p className="text-xs text-muted-foreground">Required for SMS notifications</p>
-                        </div>
+                        )}
                         <DialogFooter>
                             <Button type="button" variant="outline" onClick={() => setOpen(false)} disabled={submitting}>Cancel</Button>
-                            <Button type="submit" disabled={submitting}>{submitting ? <><Loader2 className="mr-1.5 h-4 w-4 animate-spin" />Creating...</> : 'Create User'}</Button>
+                            <Button type="submit" disabled={submitting || !selectedMember}>
+                                {submitting ? <><Loader2 className="mr-1.5 h-4 w-4 animate-spin" />Adding…</> : 'Add to CI Office'}
+                            </Button>
                         </DialogFooter>
                     </form>
                 </DialogContent>

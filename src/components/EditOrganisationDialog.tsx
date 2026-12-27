@@ -14,6 +14,7 @@ import { formatOrganisationLevel } from '@/lib/utils';
 import { formatAccountType, isBankAccount } from '@/lib/org-model';
 import { APP_CURRENCY } from '@/lib/currency-constants';
 import type { FundsDisposition } from '@/lib/account-closure';
+import GraphMemberPicker, { type PickerSelection } from '@/components/GraphMemberPicker';
 
 type OrganisationLevel = 'DENOMINATION' | 'OVERSIGHT' | 'CAMPUS' | 'STREAM' | 'COUNCIL';
 type AccountTypeOption = 'OPERATING' | 'SPECIAL_PROJECT';
@@ -43,8 +44,8 @@ export default function EditOrganisationDialog({ open, onClose, organisation, or
     const [publicFormEnabled, setPublicFormEnabled] = useState(true);
     const [availableParents, setAvailableParents] = useState<any[]>([]);
     const [users, setUsers] = useState<any[]>([]);
-    const [leaderId, setLeaderId] = useState('');
-    const [adminId, setAdminId] = useState('');
+    const [leaderSelection, setLeaderSelection] = useState<PickerSelection | null>(null);
+    const [adminSelection, setAdminSelection] = useState<PickerSelection | null>(null);
     const [currentLeader, setCurrentLeader] = useState<any>(null);
     const [currentAdmin, setCurrentAdmin] = useState<any>(null);
     const [usersLoading, setUsersLoading] = useState(false);
@@ -73,10 +74,22 @@ export default function EditOrganisationDialog({ open, onClose, organisation, or
         const adminRoles = ['DENOMINATION_ADMIN', 'OVERSIGHT_ADMIN', 'CAMPUS_ADMIN'];
         const leaderRole = organisation.userRoles?.find((ur: any) => ur.role && leaderRoles.includes(ur.role));
         const adminRole = organisation.userRoles?.find((ur: any) => ur.role && adminRoles.includes(ur.role));
-        if (leaderRole) { setLeaderId(leaderRole.user?.id || leaderRole.userId || ''); setCurrentLeader(leaderRole.user); }
-        else { setLeaderId(''); setCurrentLeader(null); }
-        if (adminRole) { setAdminId(adminRole.user?.id || adminRole.userId || ''); setCurrentAdmin(adminRole.user); }
-        else { setAdminId(''); setCurrentAdmin(null); }
+        if (leaderRole?.user) {
+            const u = leaderRole.user;
+            setLeaderSelection({ type: 'local', userId: u.id, label: u.name || u.email, email: u.email, phone: u.phone, image: u.image, title: u.title });
+            setCurrentLeader(u);
+        } else {
+            setLeaderSelection(null);
+            setCurrentLeader(null);
+        }
+        if (adminRole?.user) {
+            const u = adminRole.user;
+            setAdminSelection({ type: 'local', userId: u.id, label: u.name || u.email, email: u.email, phone: u.phone, image: u.image, title: u.title });
+            setCurrentAdmin(u);
+        } else {
+            setAdminSelection(null);
+            setCurrentAdmin(null);
+        }
     }, [organisation]);
 
     useEffect(() => {
@@ -144,7 +157,32 @@ export default function EditOrganisationDialog({ open, onClose, organisation, or
         if (!name.trim()) { setError(editingAccount ? 'Account name is required' : 'Church name is required'); return; }
         setSaving(true); setError('');
         try {
-            const r = await fetch(`/api/organisations/${organisation.id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, level: editingAccount ? 'COUNCIL' : level, parentId: parentId || null, leaderId: editingAccount ? (leaderId || null) : (leaderId || undefined), adminId: !editingAccount && ADMIN_LEVELS.includes(level) ? (adminId || null) : undefined, publicFormEnabled: level === 'CAMPUS' ? publicFormEnabled : undefined, accountType: editingAccount ? accountType : null }) });
+            const payload: Record<string, unknown> = {
+                name,
+                level: editingAccount ? 'COUNCIL' : level,
+                parentId: parentId || null,
+                publicFormEnabled: level === 'CAMPUS' ? publicFormEnabled : undefined,
+                accountType: editingAccount ? accountType : null,
+            };
+            if (leaderSelection?.type === 'local') {
+                payload.leaderId = leaderSelection.userId;
+            } else if (leaderSelection?.type === 'graph') {
+                payload.leaderGraphMemberId = leaderSelection.member.id;
+                payload.leaderGraphMember = leaderSelection.member;
+            } else if (editingAccount) {
+                payload.leaderId = null;
+            }
+            if (!editingAccount && ADMIN_LEVELS.includes(level)) {
+                if (adminSelection?.type === 'local') {
+                    payload.adminId = adminSelection.userId;
+                } else if (adminSelection?.type === 'graph') {
+                    payload.adminGraphMemberId = adminSelection.member.id;
+                    payload.adminGraphMember = adminSelection.member;
+                } else {
+                    payload.adminId = null;
+                }
+            }
+            const r = await fetch(`/api/organisations/${organisation.id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
             if (!r.ok) { const d = await r.json(); throw new Error(d.error || (editingAccount ? 'Failed to update account' : 'Failed to update church')); }
             onSave(); onClose();
         } catch (e: any) { setError(e.message || 'Error saving'); }
@@ -202,21 +240,18 @@ export default function EditOrganisationDialog({ open, onClose, organisation, or
 
                         <div className="space-y-1.5">
                             <Label>{editingAccount ? 'Holder (Optional)' : 'Leader'}</Label>
-                            <Select
-                                value={editingAccount ? (leaderId || 'none') : leaderId}
-                                onValueChange={v => setLeaderId(editingAccount && v === 'none' ? '' : v)}
+                            <GraphMemberPicker
+                                value={leaderSelection}
+                                onChange={setLeaderSelection}
+                                localUsers={users}
+                                allowNone={editingAccount}
+                                noneLabel="No holder"
+                                placeholder={usersLoading ? 'Loading…' : 'Search CI Office or FLC Directory…'}
                                 disabled={usersLoading}
-                            >
-                                <SelectTrigger><SelectValue placeholder={editingAccount ? 'No holder' : 'Select leader'} /></SelectTrigger>
-                                <SelectContent>
-                                    {editingAccount && <SelectItem value="none">No holder</SelectItem>}
-                                    {currentLeader && <SelectItem value={currentLeader.id}>{currentLeader.name || currentLeader.email} (Current)</SelectItem>}
-                                    {users.filter(u => u.id !== currentLeader?.id).map((u: any) => <SelectItem key={u.id} value={u.id}>{u.name || u.email} {u.title ? `(${u.title})` : ''} — {u.phone}</SelectItem>)}
-                                </SelectContent>
-                            </Select>
-                            {currentLeader && leaderId !== currentLeader.id && (
+                            />
+                            {currentLeader && (leaderSelection?.type !== 'local' || leaderSelection.userId !== currentLeader.id) && (
                                 <p className="text-xs text-warning">
-                                    {leaderId
+                                    {leaderSelection
                                         ? "Warning: Changing this person will revoke the current person's access."
                                         : "Warning: Removing this person will revoke the current person's access."}
                                 </p>
@@ -226,14 +261,16 @@ export default function EditOrganisationDialog({ open, onClose, organisation, or
                         {!editingAccount && ADMIN_LEVELS.includes(level) && (
                             <div className="space-y-1.5">
                                 <Label>Church manager (Optional)</Label>
-                                <Select value={adminId || "none"} onValueChange={(v) => setAdminId(v === "none" ? "" : v)} disabled={usersLoading}>
-                                    <SelectTrigger><SelectValue placeholder="No manager" /></SelectTrigger>
-                                    <SelectContent>
-                                        <SelectItem value="none">No manager</SelectItem>
-                                        {currentAdmin && <SelectItem value={currentAdmin.id}>{currentAdmin.name || currentAdmin.email} (Current)</SelectItem>}
-                                        {users.filter(u => u.id !== currentAdmin?.id && u.id !== leaderId).map((u: any) => <SelectItem key={u.id} value={u.id}>{u.name || u.email} {u.title ? `(${u.title})` : ''} — {u.phone}</SelectItem>)}
-                                    </SelectContent>
-                                </Select>
+                                <GraphMemberPicker
+                                    value={adminSelection}
+                                    onChange={setAdminSelection}
+                                    localUsers={users}
+                                    excludeUserIds={leaderSelection?.type === 'local' ? [leaderSelection.userId] : []}
+                                    allowNone
+                                    noneLabel="No manager"
+                                    placeholder={usersLoading ? 'Loading…' : 'Search CI Office or FLC Directory…'}
+                                    disabled={usersLoading}
+                                />
                             </div>
                         )}
 

@@ -1,7 +1,48 @@
 import { NextAuthOptions } from 'next-auth';
+import { getToken } from 'next-auth/jwt';
+import type { NextRequest } from 'next/server';
 import CredentialsProvider from 'next-auth/providers/credentials';
 import { prisma, getWorkerCtx } from '@/lib/prisma';
+import {
+  getGraphMemberByEmailOrId,
+  isFlcGraphConfigured,
+  syncLocalUserWithGraphMember,
+} from '@/lib/flc-graph';
 import type { Role } from '@prisma/client';
+
+/** Decode a JWT payload without failing on URL-safe base64. */
+function decodeJwtPayload(accessToken: string | null): Record<string, unknown> | null {
+  if (!accessToken) return null;
+  try {
+    const part = accessToken.split('.')[1];
+    if (!part) return null;
+    const b64 = part.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(part.length / 4) * 4, '=');
+    return JSON.parse(Buffer.from(b64, 'base64').toString('utf8')) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
+/** Server-only helper to retrieve the caller's FLC Auth JWT from the NextAuth cookie. */
+export async function getFlcAccessToken(req: NextRequest | Request): Promise<string | null> {
+  try {
+    const token = await getToken({
+      req: req as NextRequest,
+      secret: process.env.NEXTAUTH_SECRET,
+    });
+    return typeof token?.flcAccessToken === 'string' && token.flcAccessToken.trim()
+      ? token.flcAccessToken
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+interface VerifiedAuthResult {
+  email: string;
+  accessToken: string | null;
+  authUserId: string | null;
+}
 
 /**
  * Credential verification is delegated to the custom auth lambda.
@@ -9,9 +50,10 @@ import type { Role } from '@prisma/client';
  * and this app derives roles/organisations from its own Prisma DB by email.
  * Account lockout / rate-limiting is owned by the lambda.
  */
-async function verifyWithAuthLambda(email: string, password: string): Promise<string | null> {
+async function verifyWithAuthLambda(email: string, password: string): Promise<VerifiedAuthResult | null> {
   // Read at runtime so Cloudflare Workers secrets are always picked up.
-  const authApiUrl = process.env.AUTH_API_URL?.replace(/\/+$/, '');
+  // Strip trailing slashes and any accidental trailing /login (matches flc-hineni).
+  const authApiUrl = process.env.AUTH_API_URL?.trim().replace(/\/+$/, '').replace(/\/login$/i, '');
   const authApiKey = process.env.AUTH_API_KEY;
 
   if (!authApiUrl) {
@@ -31,14 +73,38 @@ async function verifyWithAuthLambda(email: string, password: string): Promise<st
 
     if (!res.ok) {
       // 401 invalid credentials, 400 validation, etc. — treat all as failure.
+      console.warn('Auth service login failed:', res.status);
       return null;
     }
 
     const data = await res.json();
-    // Lambda returns { message, tokens, user: { id, email, ... }, membership }.
-    // We only consume the verified email; roles/organisation come from Prisma.
-    const verifiedEmail = data?.user?.email;
-    return typeof verifiedEmail === 'string' ? verifiedEmail.toLowerCase().trim() : null;
+    const accessToken =
+      typeof data?.tokens?.accessToken === 'string' && data.tokens.accessToken.trim()
+        ? data.tokens.accessToken.trim()
+        : typeof data?.accessToken === 'string' && data.accessToken.trim()
+          ? data.accessToken.trim()
+          : null;
+
+    const payload = decodeJwtPayload(accessToken);
+    const rawEmail =
+      (typeof data?.user?.email === 'string' && data.user.email.trim()) ||
+      (typeof payload?.email === 'string' && payload.email.trim()) ||
+      '';
+    if (!rawEmail) {
+      return null;
+    }
+
+    const rawUserId =
+      (typeof payload?.userId === 'string' && payload.userId.trim()) ||
+      (typeof data?.user?.id === 'string' && data.user.id.trim()) ||
+      (typeof payload?.sub === 'string' && payload.sub.trim()) ||
+      '';
+
+    return {
+      email: rawEmail.toLowerCase(),
+      accessToken,
+      authUserId: rawUserId || null,
+    };
   } catch (error) {
     console.error('Auth lambda request failed:', error);
     return null;
@@ -206,38 +272,79 @@ export const authOptions: NextAuthOptions = {
 
                 // Step 1: verify credentials against the auth lambda (source of truth
                 // for passwords). The lambda only accepts email — no phone login.
-                const verifiedEmail = await verifyWithAuthLambda(
+                const verified = await verifyWithAuthLambda(
                     credentials.email.trim(),
                     credentials.password,
                 );
 
-                if (!verifiedEmail) {
+                if (!verified) {
                     return null;
                 }
 
-                // Step 2: derive this app's roles/organisation from its own Prisma DB,
-                // matched by the lambda-verified email. A user authenticated by the
-                // lambda but absent from this accounting app's DB is denied.
-                const user = await prisma.user.findFirst({
-                    where: {
-                        email: verifiedEmail,
-                        archived: false,
+                // Step 2: derive this app's roles/organisation from its own Prisma DB.
+                // Match by Graph UUID (graphMemberId) FIRST so users who changed their
+                // email on Synago can still sign in, then fall back to verified email.
+                const userInclude = {
+                    organisation: true,
+                    activeUserRole: {
+                        include: { organisation: true },
                     },
-                    include: { organisation: true,
-                        activeUserRole: {
-                            include: { organisation: true,
-                            },
-                        },
-                        userRoles: {
-                            include: { organisation: true,
-                            },
-                        },
+                    userRoles: {
+                        include: { organisation: true },
                     },
-                });
+                };
+
+                let user = verified.authUserId
+                    ? await prisma.user.findFirst({
+                        where: {
+                            graphMemberId: verified.authUserId,
+                            archived: false,
+                        },
+                        include: userInclude,
+                    })
+                    : null;
 
                 if (!user) {
-                    console.warn(`Auth lambda authenticated ${verifiedEmail} but no matching active user exists in this app`);
+                    user = await prisma.user.findFirst({
+                        where: {
+                            email: verified.email,
+                            archived: false,
+                        },
+                        include: userInclude,
+                    });
+                }
+
+                if (!user) {
+                    console.warn(`Auth lambda authenticated ${verified.email} but no matching active user exists in this app`);
                     return null;
+                }
+
+                // Best-effort profile sync from FLC Member Graph on login.
+                // Never block login if the Graph is temporarily unavailable.
+                if (verified.accessToken && isFlcGraphConfigured()) {
+                    try {
+                        const graphMember = await getGraphMemberByEmailOrId(
+                            {
+                                id: user.graphMemberId || verified.authUserId || undefined,
+                                email: verified.email,
+                            },
+                            verified.accessToken,
+                        );
+                        if (graphMember) {
+                            const { user: synced } = await syncLocalUserWithGraphMember(user, graphMember);
+                            user = {
+                                ...user,
+                                graphMemberId: synced.graphMemberId,
+                                name: synced.name,
+                                title: synced.title,
+                                email: synced.email,
+                                image: synced.image,
+                                phone: synced.phone,
+                            };
+                        }
+                    } catch (syncError) {
+                        console.warn('Best-effort FLC Graph profile sync failed during login:', syncError);
+                    }
                 }
 
                 // SUPERADMIN users may not have UserRole entries (legacy setup)
@@ -263,6 +370,8 @@ export const authOptions: NextAuthOptions = {
                             role: user.activeUserRole.role as string,
                             organisationId: user.activeUserRole.organisationId,
                         } : undefined,
+                        flcAccessToken: verified.accessToken ?? undefined,
+                        flcAuthUserId: verified.authUserId ?? undefined,
                     } as any;
                 }
 
@@ -295,6 +404,8 @@ export const authOptions: NextAuthOptions = {
                         role: activeRole.role as string,
                         organisationId: activeRole.organisationId,
                     },
+                    flcAccessToken: verified.accessToken ?? undefined,
+                    flcAuthUserId: verified.authUserId ?? undefined,
                 } as any;
             },
         }),
@@ -356,6 +467,8 @@ export const authOptions: NextAuthOptions = {
                 token.organisationName = user.organisationName;
                 token.activeUserRoleId = user.activeUserRoleId;
                 token.activeUserRole = user.activeUserRole;
+                token.flcAccessToken = user.flcAccessToken;
+                token.flcAuthUserId = user.flcAuthUserId;
                 token.loginAt = Date.now();
             }
 

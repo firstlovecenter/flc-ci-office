@@ -1,13 +1,20 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { getServerSession } from 'next-auth/next';
-import { authOptions } from '@/lib/auth';
-import bcrypt from 'bcryptjs';
+import { authOptions, getFlcAccessToken } from '@/lib/auth';
 import crypto from 'crypto';
 import { sendEmail, isEmailConfigured } from '@/lib/email';
 import { generateFirstRoleAssignmentEmail } from '@/lib/email-templates';
 import { canManageUser, canAssignRole, ROLE_HIERARCHY } from '@/lib/roles';
 import { getDescendantOrganisationIds } from '@/lib/organisations';
+import {
+    FlcGraphError,
+    getGraphMemberByEmailOrId,
+    isFlcGraphConfigured,
+    isValidPhoneNumber,
+    syncLocalUserWithGraphMember,
+    updateGraphMemberPhone,
+} from '@/lib/flc-graph';
 import type { Role } from '@prisma/client';
 import { validateRoleAssignment } from '@/lib/roleValidation';
 
@@ -135,11 +142,6 @@ export async function PUT(
         const { title, name, email, phone, image, roleOrganisationPairs } = body;
         const userId = params.id;
 
-        // Validate required fields
-        if (!phone?.trim()) {
-            return NextResponse.json({ error: 'Phone number is required' }, { status: 400 });
-        }
-
         // Check if user has admin role
         const adminRoles = ['SUPERADMIN', 'DENOMINATION_ADMIN', 'OVERSIGHT_ADMIN', 'CAMPUS_ADMIN', 'STREAM_ADMIN', 'COUNCIL_ADMIN'];
         if (!adminRoles.includes(session.user.role)) {
@@ -167,13 +169,27 @@ export async function PUT(
             );
         }
 
+        // Reject local edits to FLC Directory identity fields
+        const identityChanged =
+            (name !== undefined && String(name ?? '').trim() !== (targetUser.name ?? '').trim()) ||
+            (title !== undefined && String(title ?? '').trim() !== (targetUser.title ?? '').trim()) ||
+            (email !== undefined && String(email ?? '').trim().toLowerCase() !== targetUser.email.toLowerCase()) ||
+            (image !== undefined && (String(image ?? '').trim() || null) !== (targetUser.image ?? null));
+
+        if (identityChanged) {
+            return NextResponse.json(
+                { error: 'Name, title, email, and photo are managed in the FLC Directory and cannot be edited here.' },
+                { status: 400 }
+            );
+        }
+
         // Extract unique roles and organisations for validation
         const userRoles: string[] | undefined = roleOrganisationPairs ? Array.from(new Set(roleOrganisationPairs.map((pair: any) => pair.role as string))) : undefined;
         const firstDept = roleOrganisationPairs?.[0]?.organisationId;
 
         // Validate role assignments if roles are being updated
         if (userRoles) {
-            const validation = await validateRoleAssignment(userId, userRoles, firstDept, email);
+            const validation = await validateRoleAssignment(userId, userRoles, firstDept, targetUser.email);
             if (!validation.valid) {
                 return NextResponse.json({ error: validation.error }, { status: 400 });
             }
@@ -237,41 +253,57 @@ export async function PUT(
             }
         }
 
-        // Prepare update data
+        // Prepare update data (only phone + role/org fields may be updated here)
         const updateData: any = {
-            title: title?.trim() || null,
-            name,
-            email: email ? email.toLowerCase() : undefined,
+            updatedAt: new Date(),
         };
 
-        // Update image if provided
-        if (image !== undefined) {
-            updateData.image = image || null;
-        }
-
-        // Phone number update restriction: only user themselves, SUPERADMIN, or DENOMINATION_ADMIN
-        if (phone !== undefined && phone?.trim() !== targetUser.phone) {
-            const canUpdatePhone = 
-                userId === session.user.id || // User updating their own phone
-                session.user.role === 'SUPERADMIN' || 
-                session.user.role === 'DENOMINATION_ADMIN';
-            
-            if (!canUpdatePhone) {
+        let phoneChanged = false;
+        if (phone !== undefined) {
+            const trimmedPhone = String(phone ?? '').trim();
+            if (!trimmedPhone) {
                 return NextResponse.json(
-                    { error: 'You have no access to do this.' },
-                    { status: 403 }
+                    { error: 'Phone number cannot be empty' },
+                    { status: 400 }
                 );
             }
-            
-            updateData.phone = phone.trim();
-        }
+            if (!isValidPhoneNumber(trimmedPhone)) {
+                return NextResponse.json(
+                    { error: 'Invalid phone number format' },
+                    { status: 400 }
+                );
+            }
 
-        // Validate phone number if being updated
-        if (updateData.phone && !updateData.phone.trim()) {
-            return NextResponse.json(
-                { error: 'Phone number cannot be empty' },
-                { status: 400 }
-            );
+            if (trimmedPhone !== (targetUser.phone ?? '')) {
+                if (!isFlcGraphConfigured()) {
+                    return NextResponse.json(
+                        { error: 'FLC Member Directory is not configured.' },
+                        { status: 503 }
+                    );
+                }
+                const flcAccessToken = await getFlcAccessToken(request);
+                if (!flcAccessToken) {
+                    return NextResponse.json(
+                        { error: 'Please sign in again to update phone numbers in the FLC Directory.' },
+                        { status: 401 }
+                    );
+                }
+
+                // Write back to FLC Identity Graph BEFORE saving locally (fail closed).
+                const graphResult = await updateGraphMemberPhone(
+                    {
+                        graphMemberId: targetUser.graphMemberId,
+                        email: targetUser.email,
+                        phone: trimmedPhone,
+                    },
+                    flcAccessToken,
+                );
+                updateData.phone = graphResult.phone;
+                if (!targetUser.graphMemberId) {
+                    updateData.graphMemberId = graphResult.graphMemberId;
+                }
+                phoneChanged = true;
+            }
         }
 
         // Update backward compatibility fields if role-organisation pairs are provided
@@ -313,9 +345,11 @@ export async function PUT(
                 // Create new UserRole entries
                 await prisma.userRole.createMany({
                     data: roleOrganisationPairs.map((pair: any) => ({
+                        id: crypto.randomUUID(),
                         userId: userId,
                         role: pair.role,
                         organisationId: pair.organisationId,
+                        updatedAt: new Date(),
                     })),
                 });
 
@@ -332,63 +366,23 @@ export async function PUT(
                     });
                 }
             } else {
-                // All roles removed - revoke access by invalidating password
+                // All roles removed - access is revoked automatically by fail-closed session checks
                 await prisma.user.update({
                     where: { id: userId },
                     data: {
-                        password: null, // Revoke login access
                         activeUserRoleId: null,
                         activeRole: null,
                         organisationId: null,
                     },
                 });
-                
-                // Invalidate any password reset tokens
-                await prisma.passwordReset.updateMany({
-                    where: {
-                        userId: userId,
-                        used: false,
-                    },
-                    data: {
-                        used: true,
-                        usedAt: new Date(),
-                    },
-                });
             }
 
-            // Send password setup link via email only for first role assignment OR re-assignment after removal
-            const targetEmail = updateData.email || targetUser?.email;
-            const needsPasswordCreation = isFirstRoleAssignment || (isReassignmentAfterRemoval && !targetUser.password);
-            
-            if (hasRolesNow && needsPasswordCreation) {
+            // Send welcome email on first role assignment (sign in with FLC account)
+            if (hasRolesNow && isFirstRoleAssignment) {
                 try {
-                    const resetToken = crypto.randomBytes(32).toString('hex');
-                    const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000); // 7 day expiration
-
-                    // Invalidate any existing password reset tokens
-                    await prisma.passwordReset.updateMany({
-                        where: {
-                            userId: userId,
-                            used: false,
-                        },
-                        data: {
-                            used: true,
-                            usedAt: new Date(),
-                        },
-                    });
-
-                    // Create new password reset record
-                    await prisma.passwordReset.create({
-                        data: {
-                            id: crypto.randomUUID(),
-                            token: resetToken,
-                            userId: userId,
-                            expiresAt,
-                        },
-                    });
-
+                    const targetEmail = targetUser.email;
                     const baseUrl = (process.env.NEXTAUTH_URL || process.env.APP_URL || '').replace(/\/+$/, '');
-                    const resetLink = `${baseUrl}/auth/reset-password?token=${resetToken}`;
+                    const loginUrl = `${baseUrl}/auth/login`;
                     const primaryRolePair = roleOrganisationPairs[0];
                     const organisation = await prisma.organisation.findUnique({
                         where: { id: primaryRolePair.organisationId },
@@ -397,15 +391,15 @@ export async function PUT(
 
                     if (targetEmail && isEmailConfigured()) {
                         const { subject, html } = generateFirstRoleAssignmentEmail({
-                            userName: name || targetEmail || 'User',
+                            userName: targetUser.name || targetEmail,
                             role: primaryRolePair.role,
                             organisation: organisation?.name || 'Unknown church',
-                            resetLink,
+                            loginUrl,
                         });
                         await sendEmail({ to: targetEmail, subject, html }).catch(() => false);
                     }
                 } catch (notificationError) {
-                    console.error('Failed to send role setup email:', notificationError);
+                    console.error('Failed to send welcome email:', notificationError);
                 }
             }
         }
@@ -413,8 +407,8 @@ export async function PUT(
         // Remove password from response
         const { password: _, ...userWithoutPassword } = updatedUser;
 
-        // Create audit log (skip for SUPERADMIN)
-        if (session.user.role !== 'SUPERADMIN') {
+        // Audit phone changes for all admins; other user updates follow existing convention
+        if (phoneChanged || session.user.role !== 'SUPERADMIN') {
             await prisma.auditLog.create({
                 data: {
                     id: crypto.randomUUID(),
@@ -422,13 +416,20 @@ export async function PUT(
                     actionType: 'UPDATE',
                     entityType: 'User',
                     entityId: updatedUser.id,
-                    afterData: { title, name, email, roleOrganisationPairs },
+                    beforeData: phoneChanged ? { phone: targetUser.phone } : undefined,
+                    afterData: phoneChanged
+                        ? { phone: updatedUser.phone, roleOrganisationPairs }
+                        : { roleOrganisationPairs },
+                    description: phoneChanged ? 'Updated phone number (synced to FLC Directory)' : '',
                 },
             });
         }
 
         return NextResponse.json(userWithoutPassword);
     } catch (error) {
+        if (error instanceof FlcGraphError) {
+            return NextResponse.json({ error: error.message }, { status: error.status });
+        }
         return NextResponse.json(
             { error: 'Failed to update user. Please try again.' },
             { status: 500 }
@@ -526,7 +527,7 @@ export async function PATCH(
     try {
         const params = await context.params;
         const body = await request.json();
-        const { archived } = body;
+        const { archived, syncFromGraph } = body;
         const userId = params.id;
 
         // Check if user has admin role
@@ -538,15 +539,13 @@ export async function PATCH(
             );
         }
 
-        // Prevent archiving yourself
-        if (userId === session.user.id) {
+        if (!syncFromGraph && userId === session.user.id) {
             return NextResponse.json(
                 { error: 'You cannot archive your own account' },
                 { status: 400 }
             );
         }
 
-        // Get the user being archived
         const targetUser = await prisma.user.findUnique({
             where: { id: userId },
             include: { organisation: true,
@@ -561,8 +560,6 @@ export async function PATCH(
             );
         }
 
-        // Check if admin can manage this user based on role hierarchy
-        // User can be managed if admin can manage their highest role
         const targetUserRoles = targetUser.userRoles.map(ur => ur.role).filter((r): r is Role => r !== null);
         const targetHighestRole = targetUserRoles.length > 0
             ? targetUserRoles.reduce((highest, role) => {
@@ -571,35 +568,67 @@ export async function PATCH(
                 return roleLevel < highestLevel ? role : highest;
               }, targetUserRoles[0])
             : targetUser.activeRole || 'COUNCIL_LEADER';
-            
-        if (!canManageUser(session.user.role, targetHighestRole)) {
-            return NextResponse.json(
-                { error: 'You cannot archive users with equal or higher roles' },
-                { status: 403 }
-            );
+
+        if (!syncFromGraph || userId !== session.user.id) {
+            if (!canManageUser(session.user.role, targetHighestRole)) {
+                return NextResponse.json(
+                    { error: syncFromGraph ? 'You cannot sync users with equal or higher roles' : 'You cannot archive users with equal or higher roles' },
+                    { status: 403 }
+                );
+            }
         }
 
-        // For non-superadmins, verify organisation access
         if (session.user.role !== 'SUPERADMIN') {
             const filterOrganisationId = session.user.activeUserRole?.organisationId || session.user.organisationId;
-            
             if (!filterOrganisationId) {
                 return NextResponse.json(
                     { error: 'No church assigned' },
                     { status: 403 }
                 );
             }
-
-            // Get all organisations this admin oversees
             const allowedOrganisationIds = await getDescendantOrganisationIds(filterOrganisationId);
-            
-            // Check if user is in admin's organisation hierarchy
             if (targetUser.organisationId && !allowedOrganisationIds.includes(targetUser.organisationId)) {
                 return NextResponse.json(
-                    { error: 'Cannot archive users outside your church hierarchy' },
+                    { error: 'Cannot manage users outside your church hierarchy' },
                     { status: 403 }
                 );
             }
+        }
+
+        if (syncFromGraph === true) {
+            if (!isFlcGraphConfigured()) {
+                return NextResponse.json(
+                    { error: 'FLC Member Directory is not configured.' },
+                    { status: 503 }
+                );
+            }
+            const flcAccessToken = await getFlcAccessToken(request);
+            if (!flcAccessToken) {
+                return NextResponse.json(
+                    { error: 'Please sign in again to sync from the FLC Directory.' },
+                    { status: 401 }
+                );
+            }
+
+            const graphMember = await getGraphMemberByEmailOrId(
+                { id: targetUser.graphMemberId ?? undefined, email: targetUser.email },
+                flcAccessToken,
+            );
+            if (!graphMember) {
+                return NextResponse.json(
+                    { error: 'Could not find this user in the FLC Directory.' },
+                    { status: 404 }
+                );
+            }
+
+            const { user: syncedUser, emailConflict } = await syncLocalUserWithGraphMember(
+                targetUser,
+                graphMember,
+                { include: { organisation: true } },
+            );
+
+            const { password: _, ...userWithoutPassword } = syncedUser;
+            return NextResponse.json({ ...userWithoutPassword, emailConflict });
         }
 
         // Update archived status
@@ -609,10 +638,8 @@ export async function PATCH(
             include: { organisation: true },
         });
 
-        // Remove password from response
         const { password: _, ...userWithoutPassword } = updatedUser;
 
-        // Create audit log (skip for SUPERADMIN)
         if (session.user.role !== 'SUPERADMIN') {
             await prisma.auditLog.create({
                 data: {
@@ -628,8 +655,11 @@ export async function PATCH(
 
         return NextResponse.json(userWithoutPassword);
     } catch (error) {
+        if (error instanceof FlcGraphError) {
+            return NextResponse.json({ error: error.message }, { status: error.status });
+        }
         return NextResponse.json(
-            { error: 'Failed to archive user. Please try again.' },
+            { error: 'Failed to update user. Please try again.' },
             { status: 500 }
         );
     }

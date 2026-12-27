@@ -33,7 +33,10 @@ function LoginForm() {
     useEffect(() => {
         const logout = searchParams.get('logout');
         const reason = searchParams.get('reason');
-        if (logout === 'true') {
+        const reset = searchParams.get('reset');
+        if (reset === 'success') {
+            setLogoutMessage('Your password has been reset. Sign in with your new password.');
+        } else if (logout === 'true') {
             setLogoutMessage('You have been successfully logged out.');
             setTimeout(() => setLogoutMessage(''), 5000);
         } else if (reason === 'timeout') {
@@ -189,7 +192,7 @@ function LoginForm() {
                         Sign in to your account
                     </h2>
                     <p className="text-sm text-muted-foreground mb-8">
-                        Use your registered email.
+                        Use your FLC account email and password.
                     </p>
 
                     <div className="flex flex-col gap-3 mb-2">

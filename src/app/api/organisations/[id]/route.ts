@@ -1,10 +1,16 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { getServerSession } from 'next-auth';
-import { authOptions } from '@/lib/auth';
+import { authOptions, getFlcAccessToken } from '@/lib/auth';
 import { hasOrganisationAccess, getLeaderRoleForLevel, getAdminRoleForLevel } from '@/lib/organisations';
 import { canAdministerOrganisation } from '@/lib/roles';
 import { validateParentChild, validateAccountTypeForLevel, isBankAccount } from '@/lib/org-model';
+import {
+    FlcGraphError,
+    getGraphMemberByEmailOrId,
+    isFlcGraphConfigured,
+    upsertUserFromGraphMember,
+} from '@/lib/flc-graph';
 import { sendEmail, isEmailConfigured } from '@/lib/email';
 import { generateFirstRoleAssignmentEmail } from '@/lib/email-templates';
 import crypto from 'crypto';
@@ -61,8 +67,11 @@ export async function GET(
                             select: {
                                 id: true,
                                 name: true,
+                                title: true,
                                 email: true,
+                                phone: true,
                                 image: true,
+                                graphMemberId: true,
                             },
                         },
                     },
@@ -99,8 +108,45 @@ export async function PUT(
     try {
         const params = await context.params;
         const body = await request.json();
-        const { name, level, parentId, leaderId, adminId, publicFormEnabled, accountType } = body;
+        const {
+            name,
+            level,
+            parentId,
+            leaderId: rawLeaderId,
+            leaderGraphMemberId,
+            leaderGraphMember,
+            adminId: rawAdminId,
+            adminGraphMemberId,
+            adminGraphMember,
+            publicFormEnabled,
+            accountType,
+        } = body;
         const organisationId = params.id;
+
+        let leaderId = rawLeaderId;
+        let adminId = rawAdminId;
+
+        const leaderRefId =
+            typeof leaderGraphMemberId === 'string' && leaderGraphMemberId.trim()
+                ? leaderGraphMemberId.trim()
+                : typeof leaderGraphMember?.id === 'string' && leaderGraphMember.id.trim()
+                    ? leaderGraphMember.id.trim()
+                    : undefined;
+        const leaderRefEmail =
+            typeof leaderGraphMember?.email === 'string' && leaderGraphMember.email.trim()
+                ? leaderGraphMember.email.trim().toLowerCase()
+                : undefined;
+
+        const adminRefId =
+            typeof adminGraphMemberId === 'string' && adminGraphMemberId.trim()
+                ? adminGraphMemberId.trim()
+                : typeof adminGraphMember?.id === 'string' && adminGraphMember.id.trim()
+                    ? adminGraphMember.id.trim()
+                    : undefined;
+        const adminRefEmail =
+            typeof adminGraphMember?.email === 'string' && adminGraphMember.email.trim()
+                ? adminGraphMember.email.trim().toLowerCase()
+                : undefined;
 
         // Editing is admin-only. Scope alone is not enough: `hasOrganisationAccess`
         // returns true for a user's own organisation regardless of role, which
@@ -251,6 +297,53 @@ export async function PUT(
             }
         }
 
+        // Resolve graph member references if provided before mutating roles
+        if ((!leaderId && (leaderRefId || leaderRefEmail)) || (!adminId && (adminRefId || adminRefEmail))) {
+            if (!isFlcGraphConfigured()) {
+                return NextResponse.json(
+                    { error: 'FLC Member Directory is not configured.' },
+                    { status: 503 }
+                );
+            }
+            const flcAccessToken = await getFlcAccessToken(request);
+            if (!flcAccessToken) {
+                return NextResponse.json(
+                    { error: 'Please sign in again to assign members from the FLC Directory.' },
+                    { status: 401 }
+                );
+            }
+
+            if (!leaderId && (leaderRefId || leaderRefEmail)) {
+                const gm = await getGraphMemberByEmailOrId(
+                    { id: leaderRefId, email: leaderRefEmail },
+                    flcAccessToken,
+                );
+                if (!gm) {
+                    return NextResponse.json(
+                        { error: 'Selected FLC Directory member was not found or has no email address.' },
+                        { status: 400 }
+                    );
+                }
+                const { user: upserted } = await upsertUserFromGraphMember(gm);
+                leaderId = upserted.id;
+            }
+
+            if (!adminId && (adminRefId || adminRefEmail)) {
+                const gm = await getGraphMemberByEmailOrId(
+                    { id: adminRefId, email: adminRefEmail },
+                    flcAccessToken,
+                );
+                if (!gm) {
+                    return NextResponse.json(
+                        { error: 'Selected FLC Directory manager was not found or has no email address.' },
+                        { status: 400 }
+                    );
+                }
+                const { user: upserted } = await upsertUserFromGraphMember(gm);
+                adminId = upserted.id;
+            }
+        }
+
         // Handle leader change / unassignment
         if (leaderId === null) {
             if (!isBankAccount(nextLevel)) {
@@ -379,34 +472,16 @@ export async function PUT(
                     },
                 });
 
-                // Send password setup link via email only
-                const needsPasswordSetup = !newLeader.password || newLeader.password === '';
-                
-                if (isFirstRole || needsPasswordSetup) {
-                    const resetToken = crypto.randomBytes(32).toString('hex');
-                    const resetTokenExpiry = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
-
-                    await prisma.passwordReset.create({
-                        data: {
-                            id: crypto.randomUUID(),
-                            userId: leaderId,
-                            token: resetToken,
-                            expiresAt: resetTokenExpiry,
-                        },
+                // Send welcome email on first role assignment (sign in with FLC account)
+                if (isFirstRole && newLeader.email && isEmailConfigured()) {
+                    const baseUrl = (process.env.NEXTAUTH_URL || process.env.APP_URL || '').replace(/\/+$/, '');
+                    const { subject, html } = generateFirstRoleAssignmentEmail({
+                        userName: newLeader.name || newLeader.email,
+                        role: leaderRole,
+                        organisation: name,
+                        loginUrl: `${baseUrl}/auth/login`,
                     });
-
-                    const baseUrl = (process.env.NEXTAUTH_URL || process.env.APP_URL || 'https://your-app.com').replace(/\/+$/, '');
-                    const resetLink = `${baseUrl}/auth/reset-password?token=${resetToken}`;
-
-                    if (newLeader.email && isEmailConfigured()) {
-                        const { subject, html } = generateFirstRoleAssignmentEmail({
-                            userName: newLeader.name || 'User',
-                            role: leaderRole,
-                            organisation: name,
-                            resetLink,
-                        });
-                        await sendEmail({ to: newLeader.email, subject, html });
-                    }
+                    await sendEmail({ to: newLeader.email, subject, html }).catch(() => false);
                 }
 
                 // Audit the leader change
@@ -503,34 +578,16 @@ export async function PUT(
                         },
                     });
 
-                    // Send password setup link via email only
-                    const needsPasswordSetup = !newAdmin.password || newAdmin.password === '';
-                    
-                    if (isFirstRole || needsPasswordSetup) {
-                        const resetToken = crypto.randomBytes(32).toString('hex');
-                        const resetTokenExpiry = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
-
-                        await prisma.passwordReset.create({
-                            data: {
-                                id: crypto.randomUUID(),
-                                userId: adminId,
-                                token: resetToken,
-                                expiresAt: resetTokenExpiry,
-                            },
+                    // Send welcome email on first role assignment (sign in with FLC account)
+                    if (isFirstRole && newAdmin.email && isEmailConfigured()) {
+                        const baseUrl = (process.env.NEXTAUTH_URL || process.env.APP_URL || '').replace(/\/+$/, '');
+                        const { subject, html } = generateFirstRoleAssignmentEmail({
+                            userName: newAdmin.name || newAdmin.email,
+                            role: adminRole,
+                            organisation: name,
+                            loginUrl: `${baseUrl}/auth/login`,
                         });
-
-                        const baseUrl = (process.env.NEXTAUTH_URL || process.env.APP_URL || 'https://your-app.com').replace(/\/+$/, '');
-                        const resetLink = `${baseUrl}/auth/reset-password?token=${resetToken}`;
-
-                        if (newAdmin.email && isEmailConfigured()) {
-                            const { subject, html } = generateFirstRoleAssignmentEmail({
-                                userName: newAdmin.name || 'User',
-                                role: adminRole,
-                                organisation: name,
-                                resetLink,
-                            });
-                            await sendEmail({ to: newAdmin.email, subject, html });
-                        }
+                        await sendEmail({ to: newAdmin.email, subject, html }).catch(() => false);
                     }
 
                     // Audit the admin change
@@ -578,6 +635,9 @@ export async function PUT(
 
         return NextResponse.json(updatedOrganisation);
     } catch (error) {
+        if (error instanceof FlcGraphError) {
+            return NextResponse.json({ error: error.message }, { status: error.status });
+        }
         return new NextResponse('Internal Error', { status: 500 });
     }
 }

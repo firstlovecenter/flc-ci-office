@@ -1,172 +1,268 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
-import { authOptions } from '@/lib/auth';
+import { authOptions, getFlcAccessToken } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
+import {
+  FlcGraphError,
+  getGraphMemberByEmailOrId,
+  isFlcGraphConfigured,
+  isValidPhoneNumber,
+  syncLocalUserWithGraphMember,
+  updateGraphMemberPhone,
+} from '@/lib/flc-graph';
 import crypto from 'crypto';
 
-// Get user profile
-export async function GET(req: NextRequest) {
-    try {
-        const session = await getServerSession(authOptions);
+const PROFILE_SELECT = {
+  id: true,
+  title: true,
+  name: true,
+  email: true,
+  phone: true,
+  image: true,
+  graphMemberId: true,
+  activeRole: true,
+  archived: true,
+  organisationId: true,
+  organisation: {
+    select: {
+      id: true,
+      name: true,
+      level: true,
+    },
+  },
+  userRoles: {
+    include: {
+      organisation: {
+        select: {
+          id: true,
+          name: true,
+          level: true,
+        },
+      },
+    },
+  },
+  auditLogs: {
+    select: {
+      id: true,
+      actionType: true,
+      description: true,
+      timestamp: true,
+      ipAddress: true,
+    },
+    orderBy: {
+      timestamp: 'desc' as const,
+    },
+    take: 50,
+  },
+  createdAt: true,
+  updatedAt: true,
+};
 
-        if (!session?.user?.id) {
-            return new NextResponse('Unauthorized', { status: 401 });
-        }
+async function syncProfileFromGraph(req: NextRequest, userId: string) {
+  if (!isFlcGraphConfigured()) {
+    return NextResponse.json(
+      { error: 'FLC Member Directory is not configured.' },
+      { status: 503 },
+    );
+  }
+  const flcAccessToken = await getFlcAccessToken(req);
+  if (!flcAccessToken) {
+    return NextResponse.json(
+      { error: 'Please sign in again to sync your profile from the FLC Directory.' },
+      { status: 401 },
+    );
+  }
 
-        const user = await prisma.user.findUnique({
-            where: { id: session.user.id },
-            select: {
-                id: true,
-                title: true,
-                name: true,
-                email: true,
-                phone: true,
-                image: true,
-                activeRole: true,
-                archived: true,
-                organisationId: true,
-                organisation: {
-                    select: {
-                        id: true,
-                        name: true,
-                        level: true,
-                    },
-                },
-                userRoles: {
-                    include: { organisation: {
-                            select: {
-                                id: true,
-                                name: true,
-                                level: true,
-                            },
-                        },
-                    },
-                },
-                auditLogs: {
-                    select: {
-                        id: true,
-                        actionType: true,
-                        description: true,
-                        timestamp: true,
-                        ipAddress: true,
-                    },
-                    orderBy: {
-                        timestamp: 'desc',
-                    },
-                    take: 50,
-                },
-                createdAt: true,
-                updatedAt: true,
-            },
-        });
+  const currentUser = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { id: true, email: true, name: true, title: true, image: true, phone: true, graphMemberId: true },
+  });
+  if (!currentUser) {
+    return NextResponse.json({ error: 'User not found' }, { status: 404 });
+  }
 
-        if (!user) {
-            return new NextResponse('User not found', { status: 404 });
-        }
+  const graphMember = await getGraphMemberByEmailOrId(
+    { id: currentUser.graphMemberId ?? undefined, email: currentUser.email },
+    flcAccessToken,
+  );
+  if (!graphMember) {
+    return NextResponse.json(
+      { error: 'Could not find your profile in the FLC Directory.' },
+      { status: 404 },
+    );
+  }
 
-        return NextResponse.json(user);
-    } catch (error) {
-        return new NextResponse('Internal Server Error', { status: 500 });
-    }
+  const { user: updated, emailConflict } = await syncLocalUserWithGraphMember(
+    currentUser,
+    graphMember,
+    { select: PROFILE_SELECT },
+  );
+
+  return NextResponse.json({ ...updated, emailConflict });
 }
 
-// Update user profile
-export async function PATCH(req: NextRequest) {
-    try {
-        const session = await getServerSession(authOptions);
+// Get user profile
+export async function GET() {
+  try {
+    const session = await getServerSession(authOptions);
 
-        if (!session?.user?.id) {
-            return new NextResponse('Unauthorized', { status: 401 });
-        }
-
-        const body = await req.json();
-        const { name, image, email, phone } = body;
-
-        const isSuperAdmin = session.user.role === 'SUPERADMIN';
-
-        // Input validation
-        if (name !== undefined) {
-            if (typeof name !== 'string' || name.trim().length === 0 || name.trim().length > 100) {
-                return NextResponse.json({ error: 'Name must be between 1 and 100 characters' }, { status: 400 });
-            }
-        }
-
-        if (phone !== undefined && phone !== null && phone !== '') {
-            const phoneStr = String(phone).trim();
-            if (!/^[+]?[\d\s-]{7,20}$/.test(phoneStr)) {
-                return NextResponse.json({ error: 'Invalid phone number format' }, { status: 400 });
-            }
-        }
-
-        if (image !== undefined && image !== null && image !== '') {
-            const imageStr = String(image);
-            if (!imageStr.startsWith('https://') || imageStr.length > 500) {
-                return NextResponse.json({ error: 'Image must be a valid HTTPS URL' }, { status: 400 });
-            }
-        }
-
-        // Build update data based on user role
-        const updateData: any = {};
-        if (name) updateData.name = name.trim();
-        if (image) updateData.image = image;
-
-        // Users can update their phone number
-        if (phone) updateData.phone = String(phone).trim();
-
-        // Superadmins can update email (but not role)
-        if (isSuperAdmin && email) {
-            // Check email uniqueness
-            const existingUser = await prisma.user.findFirst({
-                where: { email, id: { not: session.user.id } },
-            });
-            if (existingUser) {
-                return NextResponse.json({ error: 'Email already in use by another user' }, { status: 400 });
-            }
-            updateData.email = email;
-        }
-
-        // Fetch current user data for audit beforeData
-        const currentUser = await prisma.user.findUnique({
-            where: { id: session.user.id },
-            select: { name: true, email: true, phone: true, image: true },
-        });
-
-        const updatedUser = await prisma.user.update({
-            where: { id: session.user.id },
-            data: updateData,
-            select: {
-                id: true,
-                name: true,
-                email: true,
-                phone: true,
-                image: true,
-                activeRole: true,
-                organisationId: true,
-                organisation: {
-                    select: {
-                        id: true,
-                        name: true,
-                        level: true,
-                    },
-                },
-            },
-        });
-
-        // Create audit log with before/after data
-        await prisma.auditLog.create({
-            data: {
-                id: crypto.randomUUID(),
-                userId: session.user.id,
-                actionType: 'UPDATE',
-                entityType: 'User',
-                entityId: session.user.id,
-                beforeData: currentUser as any,
-                afterData: updatedUser as any,
-            },
-        });
-
-        return NextResponse.json(updatedUser);
-    } catch (error) {
-        return new NextResponse('Internal Server Error', { status: 500 });
+    if (!session?.user?.id) {
+      return new NextResponse('Unauthorized', { status: 401 });
     }
+
+    const user = await prisma.user.findUnique({
+      where: { id: session.user.id },
+      select: PROFILE_SELECT,
+    });
+
+    if (!user) {
+      return new NextResponse('User not found', { status: 404 });
+    }
+
+    return NextResponse.json(user);
+  } catch {
+    return new NextResponse('Internal Server Error', { status: 500 });
+  }
+}
+
+// Sync caller's own profile from FLC Member Graph
+export async function POST(req: NextRequest) {
+  try {
+    const session = await getServerSession(authOptions);
+    if (!session?.user?.id) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+    return await syncProfileFromGraph(req, session.user.id);
+  } catch (error) {
+    if (error instanceof FlcGraphError) {
+      return NextResponse.json({ error: error.message }, { status: error.status });
+    }
+    return NextResponse.json({ error: 'Failed to sync profile.' }, { status: 500 });
+  }
+}
+
+// Update phone number (synced to FLC Identity Graph) or trigger Graph profile sync
+export async function PATCH(req: NextRequest) {
+  try {
+    const session = await getServerSession(authOptions);
+
+    if (!session?.user?.id) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+
+    const body = await req.json();
+
+    if (body?.syncFromGraph === true) {
+      return await syncProfileFromGraph(req, session.user.id);
+    }
+
+    const { name, image, email, title, phone } = body;
+
+    const currentUser = await prisma.user.findUnique({
+      where: { id: session.user.id },
+      select: {
+        id: true,
+        name: true,
+        title: true,
+        email: true,
+        phone: true,
+        image: true,
+        graphMemberId: true,
+      },
+    });
+
+    if (!currentUser) {
+      return NextResponse.json({ error: 'User not found' }, { status: 404 });
+    }
+
+    // Reject local edits to FLC Directory identity fields
+    const identityChanged =
+      (name !== undefined && String(name ?? '').trim() !== (currentUser.name ?? '').trim()) ||
+      (title !== undefined && String(title ?? '').trim() !== (currentUser.title ?? '').trim()) ||
+      (email !== undefined && String(email ?? '').trim().toLowerCase() !== currentUser.email.toLowerCase()) ||
+      (image !== undefined && (String(image ?? '').trim() || null) !== (currentUser.image ?? null));
+
+    if (identityChanged) {
+      return NextResponse.json(
+        { error: 'Name, email, and profile photo are synced from the FLC Directory.' },
+        { status: 400 },
+      );
+    }
+
+    if (phone === undefined) {
+      const profile = await prisma.user.findUnique({
+        where: { id: session.user.id },
+        select: PROFILE_SELECT,
+      });
+      return NextResponse.json(profile);
+    }
+
+    const trimmedPhone = String(phone ?? '').trim();
+    if (!trimmedPhone || !isValidPhoneNumber(trimmedPhone)) {
+      return NextResponse.json({ error: 'Invalid phone number format' }, { status: 400 });
+    }
+
+    if (trimmedPhone === (currentUser.phone ?? '')) {
+      const profile = await prisma.user.findUnique({
+        where: { id: session.user.id },
+        select: PROFILE_SELECT,
+      });
+      return NextResponse.json(profile);
+    }
+
+    if (!isFlcGraphConfigured()) {
+      return NextResponse.json(
+        { error: 'FLC Member Directory is not configured.' },
+        { status: 503 },
+      );
+    }
+
+    const flcAccessToken = await getFlcAccessToken(req);
+    if (!flcAccessToken) {
+      return NextResponse.json(
+        { error: 'Please sign in again to update your phone number in the FLC Directory.' },
+        { status: 401 },
+      );
+    }
+
+    // Write back to FLC Identity Graph BEFORE saving locally (fail closed).
+    const graphResult = await updateGraphMemberPhone(
+      {
+        graphMemberId: currentUser.graphMemberId,
+        email: currentUser.email,
+        phone: trimmedPhone,
+      },
+      flcAccessToken,
+    );
+
+    const updatedUser = await prisma.user.update({
+      where: { id: session.user.id },
+      data: {
+        phone: graphResult.phone,
+        graphMemberId: currentUser.graphMemberId || graphResult.graphMemberId,
+        updatedAt: new Date(),
+      },
+      select: PROFILE_SELECT,
+    });
+
+    await prisma.auditLog.create({
+      data: {
+        id: crypto.randomUUID(),
+        userId: session.user.id,
+        actionType: 'UPDATE',
+        entityType: 'User',
+        entityId: session.user.id,
+        beforeData: { phone: currentUser.phone },
+        afterData: { phone: updatedUser.phone },
+        description: 'Updated phone number (synced to FLC Directory)',
+      },
+    });
+
+    return NextResponse.json(updatedUser);
+  } catch (error) {
+    if (error instanceof FlcGraphError) {
+      return NextResponse.json({ error: error.message }, { status: error.status });
+    }
+    return NextResponse.json({ error: 'Internal Server Error' }, { status: 500 });
+  }
 }

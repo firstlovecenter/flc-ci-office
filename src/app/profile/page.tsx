@@ -3,10 +3,9 @@
 import { useState, useEffect } from 'react';
 import { useSession } from 'next-auth/react';
 import { useRouter } from 'next/navigation';
-import { Loader2, Pencil, Save, X, Camera } from 'lucide-react';
+import { Loader2, Pencil, Save, X, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
@@ -19,7 +18,7 @@ interface UserProfile {
     email: string;
     phone: string | null;
     image: string | null;
-    role: string;
+    activeRole: string | null;
     archived: boolean;
     organisation: { id: string; name: string; level: string } | null;
     userRoles?: Array<{ id: string; role: string; organisation: { id: string; name: string; level: string } }>;
@@ -42,12 +41,12 @@ export default function ProfilePage() {
     const router = useRouter();
     const [profile, setProfile] = useState<UserProfile | null>(null);
     const [loading, setLoading] = useState(true);
-    const [editing, setEditing] = useState(false);
+    const [editingPhone, setEditingPhone] = useState(false);
     const [saving, setSaving] = useState(false);
-    const [uploading, setUploading] = useState(false);
+    const [syncing, setSyncing] = useState(false);
     const [error, setError] = useState('');
     const [success, setSuccess] = useState('');
-    const [formData, setFormData] = useState({ name: '', image: '', email: '', phone: '' });
+    const [phone, setPhone] = useState('');
 
     useEffect(() => {
         if (!session) { router.push('/auth/login'); return; }
@@ -60,103 +59,100 @@ export default function ProfilePage() {
             if (!res.ok) throw new Error('Failed to fetch profile');
             const data = await res.json();
             setProfile(data);
-            setFormData({ name: data.name || '', image: data.image || '', email: data.email || '', phone: data.phone || '' });
+            setPhone(data.phone || '');
         } catch { setError('Failed to load profile'); }
         finally { setLoading(false); }
     };
 
-    const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-        const file = e.target.files?.[0];
-        if (!file) return;
-        if (!file.type.startsWith('image/')) { setError('Please upload an image file'); return; }
-        if (file.size > 5 * 1024 * 1024) { setError('Image must be less than 5MB'); return; }
-        setUploading(true); setError(''); setSuccess('');
+    const handleSync = async () => {
+        setSyncing(true);
+        setError('');
+        setSuccess('');
         try {
-            const fd = new FormData();
-            fd.append('file', file);
-            const res = await fetch('/api/profile/upload-image', { method: 'POST', body: fd });
-            const data = await res.json();
-            if (!res.ok || !data.success || !data.url) throw new Error(data.error || 'Upload failed');
-            setFormData(prev => ({ ...prev, image: data.url }));
-            await fetchProfile();
+            const res = await fetch('/api/profile', { method: 'POST' });
+            const data = await res.json().catch(() => null);
+            if (!res.ok) throw new Error(data?.error || 'Failed to sync profile');
+            setProfile(data);
+            setPhone(data.phone || '');
+            setSuccess('Profile synced from FLC Directory.');
             await update();
-            setSuccess('Profile picture updated successfully!');
-        } catch (err: any) { setError(err.message || 'Failed to upload image'); }
-        finally { setUploading(false); }
+        } catch (err: any) {
+            setError(err.message || 'Failed to sync profile');
+        } finally {
+            setSyncing(false);
+        }
     };
 
-    const handleSave = async () => {
-        setSaving(true); setError(''); setSuccess('');
+    const handleSavePhone = async () => {
+        const trimmed = phone.trim();
+        if (!trimmed) { setError('Phone number cannot be empty'); return; }
+        setSaving(true);
+        setError('');
+        setSuccess('');
         try {
-            const payload: any = { name: formData.name, image: formData.image, phone: formData.phone };
-            if (session?.user?.role === 'SUPERADMIN') payload.email = formData.email;
-            const res = await fetch('/api/profile', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
-            if (!res.ok) throw new Error(await res.text() || 'Failed to update profile');
-            const updated = await res.json();
-            setProfile(updated);
-            setEditing(false);
-            setSuccess('Profile updated successfully!');
-            await update({ ...session, user: { ...session?.user, name: updated.name, image: updated.image } });
-        } catch (err: any) { setError(err.message || 'Failed to update profile'); }
-        finally { setSaving(false); }
+            const res = await fetch('/api/profile', {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ phone: trimmed }),
+            });
+            const data = await res.json().catch(() => null);
+            if (!res.ok) throw new Error(data?.error || 'Failed to update phone number');
+            setProfile(data);
+            setPhone(data.phone || '');
+            setEditingPhone(false);
+            setSuccess('Phone number updated and synced to the FLC Directory.');
+        } catch (err: any) {
+            setError(err.message || 'Failed to update phone number');
+        } finally {
+            setSaving(false);
+        }
     };
 
     const handleCancel = () => {
-        setFormData({ name: profile?.name || '', image: profile?.image || '', email: profile?.email || '', phone: profile?.phone || '' });
-        setEditing(false); setError('');
+        setPhone(profile?.phone || '');
+        setEditingPhone(false);
+        setError('');
     };
 
     if (loading) return <div className="flex justify-center items-center min-h-[60vh]"><Loader2 className="h-7 w-7 animate-spin text-muted-foreground" /></div>;
     if (!profile) return <div className="py-4 max-w-[720px] mx-auto"><Alert variant="destructive"><AlertDescription>Failed to load profile</AlertDescription></Alert></div>;
 
+    const displayName = `${profile.title ? `${profile.title} ` : ''}${profile.name || 'No name set'}`;
+
     return (
         <div className="py-2 max-w-[720px] mx-auto">
             {error && <Alert variant="destructive" className="mb-3"><AlertDescription>{error}</AlertDescription></Alert>}
-            {success && <Alert className="mb-3 border-success text-success"><AlertDescription>{success}</AlertDescription></Alert>}
+            {success && <Alert variant="success" className="mb-3"><AlertDescription>{success}</AlertDescription></Alert>}
 
             {/* Header */}
             <div className="flex items-start sm:items-end justify-between gap-4 flex-wrap mb-8 pb-6 border-b border-border">
                 <div className="min-w-0 flex-1">
                     <p className="text-[0.6875rem] font-medium uppercase tracking-[0.10em] text-muted-foreground mb-0.5">Account</p>
                     <h1 className="text-[1.625rem] sm:text-[1.875rem] font-semibold tracking-[-0.025em] text-foreground">Profile</h1>
-                    <p className="text-sm text-muted-foreground mt-0.75">Your personal information and role assignments.</p>
+                    <p className="text-sm text-muted-foreground mt-0.75">Identity synced from the FLC Directory.</p>
                 </div>
-                {editing ? (
-                    <div className="flex gap-2">
-                        <Button variant="outline" onClick={handleCancel} disabled={saving}><X className="mr-1.5 h-4 w-4" />Cancel</Button>
-                        <Button onClick={handleSave} disabled={saving}>{saving ? <><Loader2 className="mr-1.5 h-4 w-4 animate-spin" />Saving…</> : <><Save className="mr-1.5 h-4 w-4" />Save</>}</Button>
-                    </div>
-                ) : (
-                    <Button onClick={() => setEditing(true)}><Pencil className="mr-1.5 h-4 w-4" />Edit profile</Button>
-                )}
+                <Button variant="outline" onClick={handleSync} disabled={syncing || saving}>
+                    {syncing ? <><Loader2 className="mr-1.5 h-4 w-4 animate-spin" />Syncing…</> : <><RefreshCw className="mr-1.5 h-4 w-4" />Sync from FLC</>}
+                </Button>
             </div>
 
             {/* Profile card */}
             <div className="rounded-xl border border-border bg-card p-6">
                 {/* Avatar */}
                 <div className="text-center mb-6">
-                    <div className="relative inline-block">
-                        <Avatar className="w-28 h-28 mx-auto border border-border text-2xl font-semibold">
-                            {formData.image && <AvatarImage src={formData.image} alt={profile.name || ''} />}
-                            <AvatarFallback className="text-2xl font-semibold">
-                                {profile.name?.[0]?.toUpperCase() || profile.email[0]?.toUpperCase()}
-                            </AvatarFallback>
-                        </Avatar>
-                        {editing && (
-                            <label className={cn('absolute bottom-1 -right-2 w-8 h-8 rounded-full bg-primary text-primary-foreground flex items-center justify-center cursor-pointer shadow-md', uploading && 'opacity-70')}>
-                                {uploading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Camera className="h-3.5 w-3.5" />}
-                                <input type="file" hidden accept="image/*" onChange={handleImageUpload} disabled={uploading} />
-                            </label>
-                        )}
+                    <Avatar className="w-28 h-28 mx-auto border border-border text-2xl font-semibold">
+                        {profile.image && <AvatarImage src={profile.image} alt={displayName} />}
+                        <AvatarFallback className="text-2xl font-semibold">
+                            {profile.name?.[0]?.toUpperCase() || profile.email[0]?.toUpperCase()}
+                        </AvatarFallback>
+                    </Avatar>
+                    <div className="flex items-center justify-center gap-2 mt-3">
+                        <p className="text-xl font-semibold text-foreground">{displayName}</p>
+                        {profile.archived && <Badge variant="warning">Archived</Badge>}
                     </div>
-                    {editing ? (
-                        <Input className="max-w-[280px] mx-auto mt-3 text-center text-lg font-semibold border-0 border-b rounded-none shadow-none px-0" value={formData.name} onChange={e => setFormData(p => ({ ...p, name: e.target.value }))} placeholder="Your name" />
-                    ) : (
-                        <div className="flex items-center justify-center gap-2 mt-2">
-                            <p className="text-xl font-semibold text-foreground">{profile.name || 'No name set'}</p>
-                            {profile.archived && <Badge variant="warning">Archived</Badge>}
-                        </div>
-                    )}
+                    <p className="text-xs text-muted-foreground mt-1">
+                        Name, email, and photo are managed in the FLC Directory.
+                    </p>
                 </div>
 
                 {/* Assignments */}
@@ -173,21 +169,53 @@ export default function ProfilePage() {
                 {/* Info grid */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-6">
                     <InfoTile label="Full Name">
-                        {editing ? (
-                            <Input value={formData.name} onChange={e => setFormData(p => ({ ...p, name: e.target.value }))} placeholder="Your full name" className="h-8 text-sm" />
-                        ) : <p className="font-semibold text-foreground">{profile.name || '—'}</p>}
+                        <p className="font-semibold text-foreground">{profile.name || '—'}</p>
+                    </InfoTile>
+
+                    <InfoTile label="Title">
+                        <p className="font-semibold text-foreground">{profile.title || '—'}</p>
                     </InfoTile>
 
                     <InfoTile label="Phone Number" fullWidth>
-                        {editing ? (
-                            <Input type="tel" value={formData.phone} onChange={e => setFormData(p => ({ ...p, phone: e.target.value }))} placeholder="Phone number" className="h-8 text-sm" />
-                        ) : <p className="font-semibold text-foreground">{profile.phone || '—'}</p>}
+                        {editingPhone ? (
+                            <div className="flex flex-col gap-2">
+                                <Input
+                                    type="tel"
+                                    value={phone}
+                                    onChange={e => setPhone(e.target.value)}
+                                    placeholder="e.g., 0241234567"
+                                    className="h-9 text-sm"
+                                    disabled={saving}
+                                />
+                                <p className="text-xs text-muted-foreground">
+                                    Updates SMS transaction alerts and syncs to the FLC Identity Graph across FLC apps.
+                                </p>
+                                <div className="flex gap-2">
+                                    <Button size="sm" onClick={handleSavePhone} disabled={saving}>
+                                        {saving ? <><Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />Saving…</> : <><Save className="mr-1.5 h-3.5 w-3.5" />Save</>}
+                                    </Button>
+                                    <Button size="sm" variant="outline" onClick={handleCancel} disabled={saving}>
+                                        <X className="mr-1.5 h-3.5 w-3.5" />Cancel
+                                    </Button>
+                                </div>
+                            </div>
+                        ) : (
+                            <div className="flex items-center justify-between gap-3">
+                                <div>
+                                    <p className="font-semibold text-foreground">{profile.phone || '—'}</p>
+                                    <p className="text-xs text-muted-foreground mt-0.5">
+                                        Used for SMS transaction alerts & synced across FLC apps.
+                                    </p>
+                                </div>
+                                <Button size="sm" variant="outline" onClick={() => { setError(''); setSuccess(''); setEditingPhone(true); }}>
+                                    <Pencil className="mr-1.5 h-3.5 w-3.5" />Edit
+                                </Button>
+                            </div>
+                        )}
                     </InfoTile>
 
                     <InfoTile label="Email Address" fullWidth>
-                        {editing && session?.user?.role === 'SUPERADMIN' ? (
-                            <Input type="email" value={formData.email} onChange={e => setFormData(p => ({ ...p, email: e.target.value }))} className="h-8 text-sm" />
-                        ) : <p className="font-semibold text-foreground">{profile.email}</p>}
+                        <p className="font-semibold text-foreground">{profile.email}</p>
                     </InfoTile>
 
                     {profile.organisation && (

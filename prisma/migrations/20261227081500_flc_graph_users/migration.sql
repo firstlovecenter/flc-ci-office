@@ -1,0 +1,4 @@
+DROP INDEX IF EXISTS "User_phone_key";
+ALTER TABLE "User" ALTER COLUMN "phone" DROP NOT NULL;
+ALTER TABLE "User" ADD COLUMN IF NOT EXISTS "graphMemberId" TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS "User_graphMemberId_key" ON "User"("graphMemberId");

@@ -4,7 +4,7 @@ import { useState, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import Image from 'next/image';
-import { Eye, EyeOff, CheckCircle } from 'lucide-react';
+import { Eye, EyeOff, CheckCircle, AlertCircle } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -13,10 +13,8 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 function ResetPasswordForm() {
     const router = useRouter();
     const searchParams = useSearchParams();
-    const urlToken = searchParams.get('token');
-    const urlCode = searchParams.get('code');
+    const urlToken = searchParams.get('token')?.trim() || '';
 
-    const [resetCode, setResetCode] = useState(urlCode || '');
     const [password, setPassword] = useState('');
     const [confirmPassword, setConfirmPassword] = useState('');
     const [showPassword, setShowPassword] = useState(false);
@@ -25,16 +23,14 @@ function ResetPasswordForm() {
     const [error, setError] = useState('');
     const [success, setSuccess] = useState(false);
 
-    const usingUrlToken = !!(urlToken || urlCode);
-
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
         setError('');
         setSuccess(false);
 
+        if (!urlToken) { setError('Missing reset token. Please use the link from your email.'); return; }
         if (password !== confirmPassword) { setError('Passwords do not match'); return; }
         if (password.length < 8) { setError('Password must be at least 8 characters long'); return; }
-        if (!usingUrlToken && !resetCode.trim()) { setError('Please enter the reset code sent to your email'); return; }
 
         setLoading(true);
         try {
@@ -42,15 +38,15 @@ function ResetPasswordForm() {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
-                    token: urlToken || urlCode || resetCode.trim().toUpperCase(),
-                    password,
+                    token: urlToken,
+                    newPassword: password,
                 }),
             });
             const data = await response.json();
             if (!response.ok) throw new Error(data.error || 'Failed to reset password');
 
             setSuccess(true);
-            setTimeout(() => router.push('/auth/login'), 3000);
+            setTimeout(() => router.push('/auth/login?reset=success'), 2000);
         } catch (err) {
             setError(err instanceof Error ? err.message : 'An error occurred');
         } finally {
@@ -69,15 +65,42 @@ function ResetPasswordForm() {
                         Password reset
                     </h1>
                     <p className="text-sm text-muted-foreground mb-8">
-                        Your password has been changed. Redirecting to sign in&hellip;
+                        Your FLC account password has been changed. Redirecting to sign in&hellip;
                     </p>
                     <Button
                         size="lg"
                         className="w-full font-medium"
-                        onClick={() => router.push('/auth/login')}
+                        onClick={() => router.push('/auth/login?reset=success')}
                     >
                         Go to sign in
                     </Button>
+                </div>
+            </div>
+        );
+    }
+
+    if (!urlToken) {
+        return (
+            <div className="min-h-dvh flex flex-col px-6 sm:px-12 pt-[calc(2rem+env(safe-area-inset-top))] pb-[calc(2rem+env(safe-area-inset-bottom))] bg-background">
+                <div className="mx-auto my-auto w-full max-w-[420px] text-center">
+                    <div className="w-14 h-14 rounded-full flex items-center justify-center bg-warning/10 text-warning mx-auto mb-6">
+                        <AlertCircle className="h-7 w-7" />
+                    </div>
+                    <h1 className="text-[1.75rem] sm:text-[2rem] font-semibold tracking-[-0.025em] mb-[5px] text-foreground">
+                        Reset link required
+                    </h1>
+                    <p className="text-sm text-muted-foreground mb-8">
+                        Open the password reset link sent to your FLC email, or request a new one below.
+                    </p>
+                    <Button asChild size="lg" className="w-full font-medium mb-3">
+                        <Link href="/auth/forgot-password">Request a reset link</Link>
+                    </Button>
+                    <Link
+                        href="/auth/login"
+                        className="text-sm font-medium text-muted-foreground hover:text-foreground transition-colors"
+                    >
+                        Back to sign in
+                    </Link>
                 </div>
             </div>
         );
@@ -106,9 +129,7 @@ function ResetPasswordForm() {
                     Set a new password
                 </h1>
                 <p className="text-sm text-muted-foreground mb-8">
-                    {usingUrlToken
-                        ? 'Choose a new password to continue.'
-                        : 'Enter the 6-character code sent to your email and a new password.'}
+                    Choose a new password for your FLC account.
                 </p>
 
                 {error && (
@@ -118,28 +139,6 @@ function ResetPasswordForm() {
                 )}
 
                 <form onSubmit={handleSubmit} className="flex flex-col gap-4">
-                    {!usingUrlToken && (
-                        <div className="space-y-1.5">
-                            <Label htmlFor="resetCode" className="text-xs text-muted-foreground tracking-[0.02em]">
-                                Reset code
-                            </Label>
-                            <Input
-                                id="resetCode"
-                                name="resetCode"
-                                autoComplete="off"
-                                autoFocus
-                                required
-                                value={resetCode}
-                                onChange={(e) => setResetCode(e.target.value.toUpperCase())}
-                                disabled={loading}
-                                placeholder="F823A5"
-                                maxLength={6}
-                                className="tracking-[0.25em] uppercase"
-                            />
-                            <p className="text-xs text-muted-foreground">6-character code from your email</p>
-                        </div>
-                    )}
-
                     <div className="space-y-1.5">
                         <Label htmlFor="password" className="text-xs text-muted-foreground tracking-[0.02em]">
                             New password
@@ -199,7 +198,7 @@ function ResetPasswordForm() {
                         type="submit"
                         size="lg"
                         className="mt-2 w-full font-medium"
-                        disabled={loading || (!usingUrlToken && !resetCode.trim()) || !password || !confirmPassword}
+                        disabled={loading || !password || !confirmPassword}
                     >
                         {loading ? 'Resetting…' : 'Reset password'}
                     </Button>

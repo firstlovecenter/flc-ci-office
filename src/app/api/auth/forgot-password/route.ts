@@ -25,7 +25,7 @@ export async function POST(request: NextRequest) {
     }
 
     // Read at runtime so Cloudflare Workers secrets are always picked up.
-    const authApiUrl = process.env.AUTH_API_URL?.replace(/\/+$/, '');
+    const authApiUrl = process.env.AUTH_API_URL?.trim().replace(/\/+$/, '').replace(/\/login$/i, '');
     const authApiKey = process.env.AUTH_API_KEY;
 
     if (!authApiUrl) {

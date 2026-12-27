@@ -94,38 +94,37 @@ interface FirstRoleAssignmentEmailParams {
   userName: string;
   role: string;
   organisation: string;
-  resetLink: string;
+  loginUrl: string;
 }
 
 export function generateFirstRoleAssignmentEmail(
   params: FirstRoleAssignmentEmailParams,
 ): { subject: string; html: string } {
-  const { userName, role, organisation, resetLink } = params;
+  const { userName, role, organisation, loginUrl } = params;
   const roleDisplay = formatRoleLabel(role);
 
   const content = `
     ${heading(
       'Welcome',
       `Hi ${userName}, you&rsquo;re in!`,
-      'You&rsquo;ve been given access to CI&#8209;OFFICE. Set up your password to get started.',
+      'You&rsquo;ve been given access to CI&#8209;OFFICE. Sign in with your FLC account email and password.',
     )}
     ${dataTable([
       ['Full name', userName],
       ['Role', `${pill(roleDisplay, 'blue')}`],
       ['Church', organisation],
     ])}
-    ${infoBox('This is your first time signing in. Please set a strong password to secure your account.', 'blue')}
-    ${ctaButton('Set Up My Password', resetLink, 'success')}
+    ${infoBox('Use the same email and password you use across other First Love Center apps (like Hineni or Synago).', 'blue')}
+    ${ctaButton('Sign in to CI-OFFICE', loginUrl, 'success')}
     ${divider()}
     <p class="helper">
-      This link expires in <strong>7 days</strong>. If you didn&rsquo;t expect this invitation, please
-      contact your administrator immediately.
+      If you didn&rsquo;t expect this access, please contact your administrator immediately.
     </p>`;
 
   return {
-    subject: 'Welcome to CI-OFFICE — set up your password',
+    subject: 'Welcome to CI-OFFICE — you have access',
     html: emailLayout(content, {
-      preheader: `Hi ${userName}, you've been added to CI-OFFICE as ${roleDisplay}. Set your password to get started.`,
+      preheader: `Hi ${userName}, you've been given access to CI-OFFICE as ${roleDisplay}. Sign in with your FLC account.`,
     }),
   };
 }

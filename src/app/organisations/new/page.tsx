@@ -11,6 +11,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { formatOrganisationLevel } from '@/lib/utils';
 import { formatAccountType, isOrgUnit } from '@/lib/org-model';
+import GraphMemberPicker, { type PickerSelection } from '@/components/GraphMemberPicker';
 
 type OrgUnitLevel = 'DENOMINATION' | 'OVERSIGHT' | 'CAMPUS';
 type AccountTypeOption = 'OPERATING' | 'SPECIAL_PROJECT';
@@ -39,8 +40,8 @@ function NewOrganisationForm() {
     const [allowedLevels, setAllowedLevels] = useState<OrgUnitLevel[]>([]);
     const [availableParents, setAvailableParents] = useState<any[]>([]);
     const [users, setUsers] = useState<any[]>([]);
-    const [leaderId, setLeaderId] = useState('');
-    const [adminId, setAdminId] = useState('');
+    const [leaderSelection, setLeaderSelection] = useState<PickerSelection | null>(null);
+    const [adminSelection, setAdminSelection] = useState<PickerSelection | null>(null);
     const [usersLoading, setUsersLoading] = useState(false);
 
     // Creating under a Campus (or explicit kind=account) opens a bank account.
@@ -146,7 +147,7 @@ function NewOrganisationForm() {
         e.preventDefault();
         setLoading(true);
         setError('');
-        if (!creatingAccount && !leaderId) {
+        if (!creatingAccount && !leaderSelection) {
             setError('A leader must be selected for the church');
             setLoading(false);
             return;
@@ -157,17 +158,32 @@ function NewOrganisationForm() {
             return;
         }
         try {
+            const payload: Record<string, unknown> = {
+                name,
+                level: creatingAccount ? 'COUNCIL' : level,
+                parentId: parentId || null,
+                accountType: creatingAccount ? accountType : null,
+            };
+            if (leaderSelection?.type === 'local') {
+                payload.leaderId = leaderSelection.userId;
+            } else if (leaderSelection?.type === 'graph') {
+                payload.leaderGraphMemberId = leaderSelection.member.id;
+                payload.leaderGraphMember = leaderSelection.member;
+            } else {
+                payload.leaderId = null;
+            }
+            if (!creatingAccount && ADMIN_SUPPORTED_LEVELS.includes(level) && adminSelection) {
+                if (adminSelection.type === 'local') {
+                    payload.adminId = adminSelection.userId;
+                } else {
+                    payload.adminGraphMemberId = adminSelection.member.id;
+                    payload.adminGraphMember = adminSelection.member;
+                }
+            }
             const res = await fetch('/api/organisations', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    name,
-                    level: creatingAccount ? 'COUNCIL' : level,
-                    parentId: parentId || null,
-                    leaderId: leaderId || null,
-                    adminId: !creatingAccount && ADMIN_SUPPORTED_LEVELS.includes(level) && adminId ? adminId : undefined,
-                    accountType: creatingAccount ? accountType : null,
-                }),
+                body: JSON.stringify(payload),
             });
             if (!res.ok) {
                 const data = await res.json();
@@ -197,7 +213,7 @@ function NewOrganisationForm() {
     const levelsToShow = session?.user?.role === 'SUPERADMIN' ? ORG_UNIT_LEVELS : allowedLevels;
     const submitDisabled =
         loading ||
-        (!creatingAccount && !leaderId) ||
+        (!creatingAccount && !leaderSelection) ||
         (creatingAccount ? !parentId : (allowedLevels.length === 0 && session?.user?.role !== 'SUPERADMIN'));
 
     return (
@@ -278,49 +294,33 @@ function NewOrganisationForm() {
                         <Label>
                             {creatingAccount ? 'Holder (Optional)' : <>Leader <span className="text-destructive">*</span></>}
                         </Label>
-                        {creatingAccount ? (
-                            <>
-                                <Select value={leaderId || 'none'} onValueChange={(v) => setLeaderId(v === 'none' ? '' : v)} disabled={usersLoading}>
-                                    <SelectTrigger><SelectValue placeholder={usersLoading ? 'Loading...' : 'No holder (assign later)'} /></SelectTrigger>
-                                    <SelectContent>
-                                        <SelectItem value="none">No holder (assign later)</SelectItem>
-                                        {users.map((user: any) => (
-                                            <SelectItem key={user.id} value={user.id}>
-                                                {user.name || user.email}{user.title ? ` (${user.title})` : ''} — {user.phone}
-                                            </SelectItem>
-                                        ))}
-                                    </SelectContent>
-                                </Select>
-                                <p className="text-xs text-muted-foreground">You can open this account now and assign a holder later.</p>
-                            </>
-                        ) : (
-                            <Select value={leaderId} onValueChange={setLeaderId} disabled={usersLoading || users.length === 0} required>
-                                <SelectTrigger><SelectValue placeholder={usersLoading ? 'Loading...' : 'Select a leader'} /></SelectTrigger>
-                                <SelectContent>
-                                    {users.map((user: any) => (
-                                        <SelectItem key={user.id} value={user.id}>
-                                            {user.name || user.email}{user.title ? ` (${user.title})` : ''} — {user.phone}
-                                        </SelectItem>
-                                    ))}
-                                </SelectContent>
-                            </Select>
+                        <GraphMemberPicker
+                            value={leaderSelection}
+                            onChange={setLeaderSelection}
+                            localUsers={users}
+                            allowNone={creatingAccount}
+                            noneLabel="No holder (assign later)"
+                            placeholder={usersLoading ? 'Loading…' : 'Search CI Office or FLC Directory…'}
+                            disabled={usersLoading}
+                        />
+                        {creatingAccount && (
+                            <p className="text-xs text-muted-foreground">You can open this account now and assign a holder later.</p>
                         )}
                     </div>
 
                     {!creatingAccount && ADMIN_SUPPORTED_LEVELS.includes(level) && (
                         <div className="space-y-1.5">
                             <Label>Church manager (Optional)</Label>
-                            <Select value={adminId || "none"} onValueChange={(v) => setAdminId(v === "none" ? "" : v)} disabled={usersLoading || users.length === 0}>
-                                <SelectTrigger><SelectValue placeholder="No manager" /></SelectTrigger>
-                                <SelectContent>
-                                    <SelectItem value="none">No manager</SelectItem>
-                                    {users.filter((u: any) => u.id !== leaderId).map((user: any) => (
-                                        <SelectItem key={user.id} value={user.id}>
-                                            {user.name || user.email}{user.title ? ` (${user.title})` : ''} — {user.phone}
-                                        </SelectItem>
-                                    ))}
-                                </SelectContent>
-                            </Select>
+                            <GraphMemberPicker
+                                value={adminSelection}
+                                onChange={setAdminSelection}
+                                localUsers={users}
+                                excludeUserIds={leaderSelection?.type === 'local' ? [leaderSelection.userId] : []}
+                                allowNone
+                                noneLabel="No manager"
+                                placeholder={usersLoading ? 'Loading…' : 'Search CI Office or FLC Directory…'}
+                                disabled={usersLoading}
+                            />
                         </div>
                     )}
 

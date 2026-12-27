@@ -274,7 +274,8 @@ model User {
   activeRole                    Role?
   activeUserRoleId              String?
   title                         String?
-  phone                         String                     @unique
+  phone                         String?
+  graphMemberId                 String?                    @unique
   auditLogs                     AuditLog[]                 @relation("AuditLogs")
   organisationBaseCurrenciesSet OrganisationBaseCurrency[] @relation("OrganisationBaseCurrenciesSet")
   passwordResets                PasswordReset[]            @relation("PasswordResets")

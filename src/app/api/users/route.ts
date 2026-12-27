@@ -1,14 +1,23 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { getServerSession } from 'next-auth';
-import { authOptions } from '@/lib/auth';
-import bcrypt from 'bcryptjs';
+import { authOptions, getFlcAccessToken } from '@/lib/auth';
 import { getDescendantOrganisationIds } from '@/lib/organisations';
 import { validateRoleAssignment } from '@/lib/roleValidation';
+import {
+  FlcGraphError,
+  getGraphMemberByEmailOrId,
+  isFlcGraphConfigured,
+  upsertUserFromGraphMember,
+} from '@/lib/flc-graph';
+import { sendEmail, isEmailConfigured } from '@/lib/email';
+import { generateFirstRoleAssignmentEmail } from '@/lib/email-templates';
 import crypto from 'crypto';
 
 // Force dynamic rendering - user list is role/organisation specific
 export const dynamic = 'force-dynamic';
+
+const ADMIN_ROLES = ['SUPERADMIN', 'DENOMINATION_ADMIN', 'OVERSIGHT_ADMIN', 'CAMPUS_ADMIN'];
 
 export async function GET(request: Request) {
     const session = await getServerSession(authOptions);
@@ -17,55 +26,40 @@ export async function GET(request: Request) {
         return new NextResponse('Unauthorized', { status: 401 });
     }
 
-    // Only admins can list users
-    // TODO: Add more granular checks
-    if (!['SUPERADMIN', 'DENOMINATION_ADMIN', 'OVERSIGHT_ADMIN', 'CAMPUS_ADMIN'].includes(session.user.role)) {
+    if (!ADMIN_ROLES.includes(session.user.role)) {
         return new NextResponse('Forbidden', { status: 403 });
     }
 
     try {
         const { searchParams } = new URL(request.url);
         const availableOnly = searchParams.get('available') === 'true';
-        
-        let whereClause: any = {
-            archived: false, // Only show non-archived users by default
+
+        const whereClause: any = {
+            archived: false,
         };
 
-        // Determine which organisation to use for filtering
-        // For users with multiple roles, use the activeUserRole's organisation
         let filterOrganisationId = session.user.organisationId;
-        
         if (session.user.activeUserRole?.organisationId) {
             filterOrganisationId = session.user.activeUserRole.organisationId;
         }
 
-        // For available users (leader selection), we want all registered users
-        // that are not archived, regardless of their current organisation
         if (availableOnly) {
-            // Get all non-archived users - they can be selected as leaders
-            // Admins can see users that don't have roles yet, or users within their hierarchy
             if (session.user.role !== 'SUPERADMIN') {
-                // Get users that are either:
-                // 1. Have no organisation (unassigned users)
-                // 2. Are in the admin's organisation hierarchy
-                const allowedOrganisationIds = filterOrganisationId 
+                const allowedOrganisationIds = filterOrganisationId
                     ? await getDescendantOrganisationIds(filterOrganisationId)
                     : [];
-                    
+
                 whereClause.OR = [
                     { organisationId: null },
                     { organisationId: { in: allowedOrganisationIds } },
                 ];
             }
-            // SUPERADMIN can see all users
         } else {
-            // Filter users based on organisation hierarchy (original behavior)
             if (session.user.role !== 'SUPERADMIN') {
                 if (filterOrganisationId) {
                     const allowedOrganisationIds = await getDescendantOrganisationIds(filterOrganisationId);
                     whereClause.organisationId = { in: allowedOrganisationIds };
                 } else {
-                    // User has no organisation, can't see any users
                     return NextResponse.json([]);
                 }
             }
@@ -73,7 +67,8 @@ export async function GET(request: Request) {
 
         const users = await prisma.user.findMany({
             where: whereClause,
-            include: { organisation: true,
+            include: {
+                organisation: true,
                 baseCurrency: {
                     select: {
                         id: true,
@@ -83,7 +78,8 @@ export async function GET(request: Request) {
                     },
                 },
                 userRoles: {
-                    include: { organisation: {
+                    include: {
+                        organisation: {
                             select: {
                                 id: true,
                                 name: true,
@@ -98,161 +94,217 @@ export async function GET(request: Request) {
             },
         });
 
-        // Remove passwords from response
-        const safeUsers = users.map(user => {
-            const { password, ...rest } = user;
+        const safeUsers = users.map((user) => {
+            const { password: _, ...rest } = user;
             return rest;
         });
 
         return NextResponse.json(safeUsers);
-    } catch (error) {
+    } catch {
         return new NextResponse('Internal Error', { status: 500 });
     }
 }
 
+/**
+ * Import/upsert a user strictly from the FLC Member Graph.
+ * Local manual user creation and local passwords are no longer supported.
+ */
 export async function POST(request: Request) {
     const session = await getServerSession(authOptions);
 
     if (!session) {
-        return new NextResponse('Unauthorized', { status: 401 });
+        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    // Check if user has admin role
-    const adminRoles = ['SUPERADMIN', 'DENOMINATION_ADMIN', 'OVERSIGHT_ADMIN', 'CAMPUS_ADMIN'];
-    if (!adminRoles.includes(session.user.role)) {
-        return new NextResponse('Forbidden - Admin role required', { status: 403 });
+    if (!ADMIN_ROLES.includes(session.user.role)) {
+        return NextResponse.json({ error: 'Forbidden - Admin role required' }, { status: 403 });
     }
 
     try {
         const body = await request.json();
-        const { title, name, email, phone, roleOrganisationPairs } = body;
+        const graphMemberId =
+            typeof body?.graphMemberId === 'string' && body.graphMemberId.trim()
+                ? body.graphMemberId.trim()
+                : typeof body?.graphMember?.id === 'string' && body.graphMember.id.trim()
+                    ? body.graphMember.id.trim()
+                    : undefined;
+        const email =
+            typeof body?.email === 'string' && body.email.trim()
+                ? body.email.trim().toLowerCase()
+                : typeof body?.graphMember?.email === 'string' && body.graphMember.email.trim()
+                    ? body.graphMember.email.trim().toLowerCase()
+                    : undefined;
+        const roleOrganisationPairs = Array.isArray(body?.roleOrganisationPairs)
+            ? body.roleOrganisationPairs
+            : [];
 
-        // Validate required fields
-        if (!phone?.trim()) {
-            return NextResponse.json({ error: 'Phone number is required' }, { status: 400 });
+        if (!graphMemberId && !email) {
+            return NextResponse.json(
+                { error: 'Please select a member from the FLC Directory.' },
+                { status: 400 },
+            );
         }
 
-        // Validate required fields
-        if (!phone?.trim()) {
-            return NextResponse.json({ error: 'Phone number is required' }, { status: 400 });
+        if (!isFlcGraphConfigured()) {
+            return NextResponse.json(
+                { error: 'FLC Member Directory is not configured.' },
+                { status: 503 },
+            );
         }
 
-        // Users can now be created without roles initially
-        const hasRoles = roleOrganisationPairs && roleOrganisationPairs.length > 0;
-        
-        // Extract unique roles for backward compatibility validation (only if roles provided)
-        const userRoles: string[] = hasRoles ? Array.from(new Set(roleOrganisationPairs.map((pair: any) => pair.role as string))) : [];
+        const flcAccessToken = await getFlcAccessToken(request);
+        if (!flcAccessToken) {
+            return NextResponse.json(
+                { error: 'Please sign out and sign in again to add users from the FLC Directory.' },
+                { status: 401 },
+            );
+        }
+
+        const graphMember = await getGraphMemberByEmailOrId(
+            { id: graphMemberId, email },
+            flcAccessToken,
+        );
+
+        if (!graphMember) {
+            return NextResponse.json(
+                { error: 'Member not found in FLC Directory or has no email address.' },
+                { status: 404 },
+            );
+        }
+
+        const hasRoles = roleOrganisationPairs.length > 0;
+        const userRoles: string[] = hasRoles
+            ? Array.from(new Set(roleOrganisationPairs.map((pair: any) => pair.role as string)))
+            : [];
         const firstDept = hasRoles ? roleOrganisationPairs[0].organisationId : null;
 
-        // Validate role assignments only if roles are provided
         if (hasRoles) {
-            const validation = await validateRoleAssignment('new-user', userRoles, firstDept, email);
+            const validation = await validateRoleAssignment(
+                'new-user',
+                userRoles,
+                firstDept,
+                graphMember.email,
+            );
             if (!validation.valid) {
                 return NextResponse.json({ error: validation.error }, { status: 400 });
             }
-        }
 
-        // Check if user exists
-        const existingUser = await prisma.user.findUnique({
-            where: { email: email.toLowerCase() },
-        });
+            if (session.user.role !== 'SUPERADMIN') {
+                const filterOrganisationId =
+                    session.user.activeUserRole?.organisationId || session.user.organisationId;
 
-        if (existingUser) {
-            return new NextResponse('User already exists', { status: 400 });
-        }
+                if (!filterOrganisationId) {
+                    return NextResponse.json(
+                        { error: 'Forbidden - No organisation assigned' },
+                        { status: 403 },
+                    );
+                }
 
-        // For non-superadmins, verify they can create users in the target organisation
-        if (session.user.role !== 'SUPERADMIN') {
-            const filterOrganisationId = session.user.activeUserRole?.organisationId || session.user.organisationId;
-            
-            if (!filterOrganisationId) {
-                return new NextResponse('Forbidden - No organisation assigned', { status: 403 });
-            }
+                const allowedOrganisationIds = await getDescendantOrganisationIds(filterOrganisationId);
+                for (const pair of roleOrganisationPairs) {
+                    if (!allowedOrganisationIds.includes(pair.organisationId)) {
+                        return NextResponse.json(
+                            { error: 'Forbidden - Cannot assign user in this organisation' },
+                            { status: 403 },
+                        );
+                    }
+                }
 
-            // Get all organisations this admin oversees
-            const allowedOrganisationIds = await getDescendantOrganisationIds(filterOrganisationId);
-            
-            // Verify all target organisations are within their scope
-            for (const pair of roleOrganisationPairs) {
-                if (!allowedOrganisationIds.includes(pair.organisationId)) {
-                    return new NextResponse('Forbidden - Cannot create user in this organisation', { status: 403 });
+                const userDept = firstDept
+                    ? await prisma.organisation.findUnique({ where: { id: firstDept } })
+                    : null;
+                const adminDept = await prisma.organisation.findUnique({
+                    where: { id: filterOrganisationId },
+                });
+
+                if (userDept && adminDept) {
+                    const ORGANISATION_HIERARCHY: Record<string, number> = {
+                        DENOMINATION: 1,
+                        OVERSIGHT: 2,
+                        CAMPUS: 3,
+                        STREAM: 4,
+                        COUNCIL: 5,
+                    };
+
+                    const userDeptLevel = userDept.level ? ORGANISATION_HIERARCHY[userDept.level] : 999;
+                    const adminDeptLevel = adminDept.level ? ORGANISATION_HIERARCHY[adminDept.level] : 999;
+
+                    if (userDeptLevel < adminDeptLevel) {
+                        return NextResponse.json(
+                            { error: 'Forbidden - Cannot create user at higher organisation level' },
+                            { status: 403 },
+                        );
+                    }
                 }
             }
-
-            // Verify the role being assigned is appropriate for the admin's level
-            // Admins can only assign roles at their level or below
-            const userDept = firstDept ? await prisma.organisation.findUnique({ where: { id: firstDept } }) : null;
-            const adminDept = await prisma.organisation.findUnique({ where: { id: filterOrganisationId } });
-            
-            if (userDept && adminDept) {
-                const ORGANISATION_HIERARCHY: Record<string, number> = {
-                    DENOMINATION: 1,
-                    OVERSIGHT: 2,
-                    CAMPUS: 3,
-                    STREAM: 4,
-                    COUNCIL: 5,
-                };
-
-                const userDeptLevel = userDept.level ? ORGANISATION_HIERARCHY[userDept.level] : 999;
-                const adminDeptLevel = adminDept.level ? ORGANISATION_HIERARCHY[adminDept.level] : 999;
-
-                // User organisation must be at admin's level or below
-                if (userDeptLevel < adminDeptLevel) {
-                    return new NextResponse('Forbidden - Cannot create user at higher organisation level', { status: 403 });
-                }
-            }
         }
 
-        // Create the user with a random password (user will set via password reset email)
-        const randomPassword = crypto.randomBytes(32).toString('hex');
-        const user = await prisma.user.create({
-            data: {
-                id: crypto.randomUUID(),
-                title: title?.trim() || null,
-                name,
-                email: email.toLowerCase(),
-                phone: phone.trim(),
-                password: await bcrypt.hash(randomPassword, 10),
-                activeRole: hasRoles ? (userRoles[0] as any) : null, // Keep for backward compatibility
-                organisationId: firstDept, // Set to first organisation for backward compatibility
-                updatedAt: new Date(),
-            },
-        });
+        const { user, created } = await upsertUserFromGraphMember(graphMember);
+        const existingRoleCount = created
+            ? 0
+            : await prisma.userRole.count({ where: { userId: user.id } });
 
-        // Create UserRole entries for each role-organisation pair (only if roles provided)
-        if (hasRoles && roleOrganisationPairs.length > 0) {
+        if (hasRoles) {
             await prisma.userRole.createMany({
                 data: roleOrganisationPairs.map((pair: any) => ({
+                    id: crypto.randomUUID(),
                     userId: user.id,
                     role: pair.role,
                     organisationId: pair.organisationId,
+                    updatedAt: new Date(),
                 })),
+                skipDuplicates: true,
             });
 
-            // Set the first UserRole as active
-            const firstUserRole = await prisma.userRole.findFirst({
-                where: {
-                    userId: user.id,
-                },
-                orderBy: {
-                    createdAt: 'asc',
-                },
-            });
-
-            if (firstUserRole) {
-                await prisma.user.update({
-                    where: { id: user.id },
-                    data: { activeUserRoleId: firstUserRole.id },
+            if (existingRoleCount === 0) {
+                const firstUserRole = await prisma.userRole.findFirst({
+                    where: { userId: user.id },
+                    orderBy: { createdAt: 'asc' },
                 });
+
+                if (firstUserRole) {
+                    await prisma.user.update({
+                        where: { id: user.id },
+                        data: {
+                            activeUserRoleId: firstUserRole.id,
+                            activeRole: firstUserRole.role,
+                            organisationId: firstUserRole.organisationId,
+                            updatedAt: new Date(),
+                        },
+                    });
+
+                    try {
+                        if (user.email && isEmailConfigured()) {
+                            const org = await prisma.organisation.findUnique({
+                                where: { id: firstUserRole.organisationId },
+                                select: { name: true },
+                            });
+                            const baseUrl = (process.env.NEXTAUTH_URL || process.env.APP_URL || '').replace(/\/+$/, '');
+                            const { subject, html } = generateFirstRoleAssignmentEmail({
+                                userName: user.name || user.email,
+                                role: firstUserRole.role || '',
+                                organisation: org?.name || 'CI Office',
+                                loginUrl: `${baseUrl}/auth/login`,
+                            });
+                            await sendEmail({ to: user.email, subject, html }).catch(() => false);
+                        }
+                    } catch (err) {
+                        console.error('Failed to send welcome email:', err);
+                    }
+                }
             }
         }
 
-        // Note: Password reset email will be sent when first role is assigned (in PUT /api/users/[id])
-
         const { password: _, ...safeUser } = user;
-
-        return NextResponse.json(safeUser);
+        return NextResponse.json(
+            { ...safeUser, alreadyExisted: !created },
+            { status: created ? 201 : 200 },
+        );
     } catch (error) {
-        return new NextResponse('Internal Error', { status: 500 });
+        if (error instanceof FlcGraphError) {
+            return NextResponse.json({ error: error.message }, { status: error.status });
+        }
+        console.error('Import FLC Graph user error:', error);
+        return NextResponse.json({ error: 'Failed to add user from FLC Directory.' }, { status: 500 });
     }
 }

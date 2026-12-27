@@ -31,5 +31,8 @@
   // ],
   "observability": {
     "enabled": true
+  },
+  "vars": {
+    "MEMBER_GRAPHQL_URL": "https://api-synago.firstlovecenter.com/graphql"
   }
 }
