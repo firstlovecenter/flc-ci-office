@@ -44,6 +44,7 @@ const nextConfig: NextConfig = {
   generateEtags: true,
   // Experimental optimizations
   experimental: {
+    agentUpgrade: 'security',
     optimizeCss: true,
     optimizePackageImports: [
       'lucide-react',
