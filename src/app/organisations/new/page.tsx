@@ -304,7 +304,7 @@ function NewOrganisationForm() {
                             disabled={usersLoading}
                         />
                         {creatingAccount && (
-                            <p className="text-xs text-muted-foreground">You can open this account now and assign a holder later.</p>
+                            <p className="text-xs text-muted-foreground">You can open this account now and assign a holder later. To share it, edit the account afterwards and add more holders.</p>
                         )}
                     </div>
 

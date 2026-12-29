@@ -5,9 +5,11 @@ import crypto from 'crypto';
 import { getCurrentWeek, formatNumber } from '@/lib/utils';
 import { sendSms } from '@/lib/sms';
 import { generatePendingApprovalRequestSms, generateDebitAlertSms, generatePublicExpenseLeaderApprovedSms, generatePublicExpenseLeaderDeclinedSms } from '@/lib/sms-templates';
-import { getDescendantOrganisationIds, getLeaderRoleForLevel } from '@/lib/organisations';
+import { getDescendantOrganisationIds } from '@/lib/organisations';
+import { getHolderPhones } from '@/lib/account-holders';
 import { toDecimal, gt, isPositive, moneyToString, toMoney2dp } from '@/lib/money';
-import { getOrganisationApprovedBalance } from '@/lib/balance';
+import { getOrganisationApprovedBalance, getOrganisationAvailableBalance } from '@/lib/balance';
+import { lockAccount, LOCK_TX } from '@/lib/account-lock';
 
 export const dynamic = 'force-dynamic';
 
@@ -30,6 +32,9 @@ function hasCampusAdminAccess(session: any): boolean {
 }
 
 // Auth-protected: CAMPUS_ADMIN can process or reject public expense requests
+/** Thrown to roll back a withdrawal whose request someone else just processed. */
+class RequestAlreadyProcessed extends Error {}
+
 export async function PATCH(
     request: Request,
     { params }: { params: Promise<{ id: string }> }
@@ -73,10 +78,13 @@ export async function PATCH(
         }
 
         if (action === 'reject') {
-            await prisma.publicExpenseRequest.update({
-                where: { id },
+            const declined = await prisma.publicExpenseRequest.updateMany({
+                where: { id, status: 'PENDING' },
                 data: { status: 'REJECTED', updatedAt: new Date() },
             });
+            if (declined.count === 0) {
+                return NextResponse.json({ error: 'This request has already been processed.' }, { status: 400 });
+            }
 
             if (publicRequest.leaderPhone) {
                 try {
@@ -113,55 +121,60 @@ export async function PATCH(
             return NextResponse.json({ error: 'Public requests must be processed against a bank account.' }, { status: 400 });
         }
 
-        const balance = await getOrganisationApprovedBalance(organisationId);
         const requestAmountDec = toDecimal(publicRequest.amount);
-
-        if (!isPositive(balance)) {
-            return NextResponse.json(
-                { error: 'The selected account does not have a positive balance. Withdrawals cannot be made without a positive balance.' },
-                { status: 400 }
-            );
-        }
-
-        if (gt(requestAmountDec, balance)) {
-            return NextResponse.json(
-                { error: `Insufficient balance. The available balance is ${formatNumber(moneyToString(balance))}. The request amount is ${formatNumber(moneyToString(requestAmountDec))}.` },
-                { status: 400 }
-            );
-        }
 
         const description = `Public Request — Requester: ${publicRequest.requesterName} | Church: ${publicRequest.churchName} | Momo: ${publicRequest.momoName} (${publicRequest.momoNumber}) | ${publicRequest.description}`;
 
         const { weekNumber, year } = getCurrentWeek();
 
-        const transaction = await prisma.transaction.create({
-            data: {
-                id: crypto.randomUUID(),
-                type: 'EXPENSE',
-                amount: toMoney2dp(publicRequest.amount),
-                amountInBase: toMoney2dp(publicRequest.amount),
-                description,
-                organisationId,
-                userId: session.user.id,
-                weekNumber,
-                year,
-                locked: false,
-                status: 'PENDING',
-                updatedAt: new Date(),
-            },
-            include: { organisation: { select: { id: true, name: true, level: true } },
-                currency: true,
-            },
-        });
+        // Funds check, request claim and withdrawal all happen under the account
+        // lock. Claiming the request while it is still PENDING means two managers
+        // processing it together cannot create two withdrawals.
+        const outcome = await prisma.$transaction(async (tx) => {
+            await lockAccount(tx, organisationId);
 
-        await prisma.publicExpenseRequest.update({
-            where: { id },
-            data: {
-                status: 'PROCESSED',
-                transactionId: transaction.id,
-                updatedAt: new Date(),
-            },
+            const balance = await getOrganisationApprovedBalance(organisationId, tx);
+            const available = await getOrganisationAvailableBalance(organisationId, undefined, tx);
+            if (!isPositive(available)) {
+                return { error: 'The selected account has no available balance after pending requests. Choose another account.' };
+            }
+            if (gt(requestAmountDec, available)) {
+                return { error: `Insufficient balance. The available balance after pending requests is ${formatNumber(moneyToString(available))}. The request amount is ${formatNumber(moneyToString(requestAmountDec))}.` };
+            }
+
+            const transaction = await tx.transaction.create({
+                data: {
+                    id: crypto.randomUUID(),
+                    type: 'EXPENSE',
+                    amount: toMoney2dp(publicRequest.amount),
+                    amountInBase: toMoney2dp(publicRequest.amount),
+                    description,
+                    organisationId,
+                    userId: session.user.id,
+                    weekNumber,
+                    year,
+                    locked: false,
+                    status: 'PENDING',
+                    updatedAt: new Date(),
+                },
+                include: { organisation: { select: { id: true, name: true, level: true } },
+                    currency: true,
+                },
+            });
+            const claimed = await tx.publicExpenseRequest.updateMany({
+                where: { id, status: 'PENDING' },
+                data: { status: 'PROCESSED', transactionId: transaction.id, updatedAt: new Date() },
+            });
+            if (claimed.count === 0) throw new RequestAlreadyProcessed();
+            return { transaction, balance };
+        }, LOCK_TX).catch((error: unknown) => {
+            if (error instanceof RequestAlreadyProcessed) return { error: 'This request has already been processed.', transaction: undefined };
+            throw error;
         });
+        if (outcome.transaction === undefined) {
+            return NextResponse.json({ error: outcome.error }, { status: 400 });
+        }
+        const { transaction, balance } = outcome;
 
         if (publicRequest.leaderPhone) {
             try {
@@ -179,28 +192,22 @@ export async function PATCH(
         }
 
         try {
-            const deptLevel = transaction.organisation?.level;
-            if (deptLevel) {
-                const leaderRole = getLeaderRoleForLevel(deptLevel as any);
-                const leaderUserRole = await prisma.userRole.findFirst({
-                    where: { role: leaderRole, organisationId },
-                    include: { user: { select: { phone: true, name: true, archived: true } } },
+            const holderPhones = await getHolderPhones(organisationId, transaction.organisation.level);
+            if (holderPhones.length > 0) {
+                const ref = `${publicRequest.requesterName}, ${publicRequest.churchName}: ${publicRequest.description}`;
+                const holderSms = generateDebitAlertSms({
+                    currency: 'GH\u20B5',
+                    amount: formatNumber(moneyToString(requestAmountDec)),
+                    organisationName: transaction.organisation.name || 'your church',
+                    description: ref,
+                    balance: formatNumber(moneyToString(balance.minus(requestAmountDec))),
                 });
-                if (leaderUserRole && !leaderUserRole.user.archived && leaderUserRole.user.phone) {
-                    const remainingBalance = balance.minus(requestAmountDec);
-                    const ref = `${publicRequest.requesterName}, ${publicRequest.churchName}: ${publicRequest.description}`;
-                    const leaderSms = generateDebitAlertSms({
-                        currency: 'GH\u20B5',
-                        amount: formatNumber(moneyToString(requestAmountDec)),
-                        organisationName: transaction.organisation?.name || 'your church',
-                        description: ref,
-                        balance: formatNumber(moneyToString(remainingBalance)),
-                    });
-                    sendSms({ to: leaderUserRole.user.phone, message: leaderSms }).catch(() => {});
+                for (const phone of holderPhones) {
+                    sendSms({ to: phone, message: holderSms }).catch(() => {});
                 }
             }
         } catch (err) {
-            console.error('[Notify] SMS to organisation leader failed:', err);
+            console.error('[Notify] SMS to account holders failed:', err);
         }
 
         await prisma.auditLog.create({

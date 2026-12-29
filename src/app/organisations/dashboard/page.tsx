@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { cn, formatCurrency } from '@/lib/utils';
 import { isBankAccount } from '@/lib/org-model';
+import { describeHolding, formatHolderNames, holdersFrom, type Leader } from '@/lib/holders';
 import { canAdministerOrganisation } from '@/lib/roles';
 import { useChartTheme } from '@/hooks/useChartTheme';
 import EditOrganisationDialog from '@/components/EditOrganisationDialog';
@@ -35,7 +36,7 @@ export default function OrganisationDashboardPage() {
     const [organisation, setOrganisation] = useState<any>(null);
     const [editDialogOpen, setEditDialogOpen] = useState(false);
     const [allOrganisations, setAllOrganisations] = useState<any[]>([]);
-    const [organisationLeader, setOrganisationLeader] = useState<{ name: string; image: string | null } | null>(null);
+    const [leaders, setLeaders] = useState<Leader[]>([]);
     const [stats, setStats] = useState({
         income: 0, expense: 0, balance: 0, availableBalance: 0, pendingTotal: 0, weeklyIncome: 0,
         chartData: [] as { week: string; income: number; expense: number }[],
@@ -72,10 +73,7 @@ export default function OrganisationDashboardPage() {
             if (res.ok) {
                 const data = await res.json();
                 setOrganisation(data);
-                const leaderRole = data.userRoles?.find((ur: any) =>
-                    ['COUNCIL_LEADER', 'STREAM_LEADER', 'CAMPUS_LEADER', 'OVERSIGHT_LEADER', 'DENOMINATION_LEADER'].includes(ur.role)
-                );
-                setOrganisationLeader(leaderRole?.user ?? null);
+                setLeaders(holdersFrom(data.userRoles));
             }
         } catch (e) { console.error(e); }
     };
@@ -124,6 +122,8 @@ export default function OrganisationDashboardPage() {
         </div>
     );
 
+    const organisationLeader = leaders.find(l => l.id === session?.user?.id) ?? leaders[0];
+
     // Mirrors the server-side gate on PUT /api/organisations/[id]. The previous
     // `!isLeader` substring test admitted any role that merely lacked "LEADER".
     const canEdit = canAdministerOrganisation(session?.user?.role);
@@ -145,8 +145,8 @@ export default function OrganisationDashboardPage() {
                 <div className="flex items-center gap-4 min-w-0 flex-1">
                     {organisationLeader ? (
                         <Avatar className="w-13 h-13 sm:w-15 sm:h-15 shrink-0 border border-border">
-                            {organisationLeader.image && <AvatarImage src={organisationLeader.image} alt={organisationLeader.name} />}
-                            <AvatarFallback className="text-lg font-semibold">{organisationLeader.name[0]}</AvatarFallback>
+                            {organisationLeader.image && <AvatarImage src={organisationLeader.image} alt={organisationLeader.name ?? ''} />}
+                            <AvatarFallback className="text-lg font-semibold">{(organisationLeader.name || '?')[0]}</AvatarFallback>
                         </Avatar>
                     ) : (
                         <div className="w-12 h-12 rounded-xl flex items-center justify-center shrink-0 bg-secondary text-muted-foreground">
@@ -175,13 +175,9 @@ export default function OrganisationDashboardPage() {
                         </div>
                         <p className="text-sm text-muted-foreground mt-0.75">
                             {isBankAccount(organisation?.level)
-                                ? (organisationLeader
-                                    ? (organisationLeader.name === session?.user?.name
-                                        ? 'You hold this account.'
-                                        : `Held by ${organisationLeader.name}`)
-                                    : 'No holder assigned yet.')
+                                ? describeHolding(leaders, session?.user?.id)
                                 : organisationLeader
-                                    ? `Led by ${organisationLeader.name}`
+                                    ? `Led by ${formatHolderNames(leaders)}`
                                     : "Here's what's happening with your finances today."}
                         </p>
                     </div>
@@ -262,6 +258,7 @@ export default function OrganisationDashboardPage() {
                 organisations={allOrganisations}
                 onSave={async () => { await fetchOrganisation(); await fetchStats(); setEditDialogOpen(false); }}
                 onOrganisationClosed={() => router.push('/dashboard')}
+                onHoldersChanged={fetchOrganisation}
             />
         </div>
     );

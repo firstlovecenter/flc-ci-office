@@ -20,14 +20,17 @@ import {
 } from '@/lib/account-closure';
 import { APP_CURRENCY } from '@/lib/currency-constants';
 import { getCurrentWeek } from '@/lib/utils';
-import { sendSms, formatGhanaPhone } from '@/lib/sms';
+import { sendSms } from '@/lib/sms';
+import { lockAccount, LOCK_TX } from '@/lib/account-lock';
+import { getHolderPhones } from '@/lib/account-holders';
 import { generateOrganisationTransferSms } from '@/lib/sms-templates';
 import { sendEmail, isEmailConfigured } from '@/lib/email';
 import { generateAccountClosureEmail } from '@/lib/email-templates';
 import crypto from 'crypto';
-import type { Prisma, Role } from '@prisma/client';
+import type { Prisma } from '@prisma/client';
 
-const LEADER_ROLES: Role[] = ['COUNCIL_LEADER', 'STREAM_LEADER', 'CAMPUS_LEADER', 'OVERSIGHT_LEADER', 'DENOMINATION_LEADER'];
+/** Thrown to abandon a closure when money or requests landed on the account meanwhile. */
+class AccountChangedError extends Error {}
 
 const fmt = (v: unknown) =>
     Number(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -183,16 +186,10 @@ export async function POST(
 
         // Resolve and authorise the destination before anything is written — a
         // half-swept closure would leave money stranded on a closed account.
-        let destination: { id: string; name: string; holderPhone: string | null } | null = null;
+        let destination: { id: string; name: string; holderPhones: string[] } | null = null;
         if (plan.disposition === 'TRANSFER' && plan.destinationAccountId) {
             const target = await prisma.organisation.findUnique({
                 where: { id: plan.destinationAccountId },
-                include: {
-                    userRoles: {
-                        where: { role: { in: LEADER_ROLES } },
-                        include: { user: { select: { id: true, phone: true } } },
-                    },
-                },
             });
 
             const valid = validateTransferDestination(organisationId, target);
@@ -214,7 +211,7 @@ export async function POST(
             destination = {
                 id: target!.id,
                 name: target!.name,
-                holderPhone: target!.userRoles[0]?.user.phone ?? null,
+                holderPhones: await getHolderPhones(target!.id, target!.level),
             };
         }
 
@@ -248,6 +245,19 @@ export async function POST(
         // remove user access. Either the money moves and the account closes, or
         // neither happens.
         await prisma.$transaction(async (tx) => {
+            // The plan was made from figures read before this point. Under the lock
+            // nothing more can land on the account, so check they still hold.
+            if (isAccount) {
+                await lockAccount(tx, organisationId, ...(destination ? [destination.id] : []));
+                const [balanceNow, pendingNow] = [
+                    await getOrganisationApprovedBalance(organisationId, tx),
+                    await tx.transaction.count({ where: { organisationId, status: 'PENDING' } }),
+                ];
+                if (toMinorUnits(balanceNow) !== toMinorUnits(balance) || pendingNow !== pendingCount) {
+                    throw new AccountChangedError();
+                }
+            }
+
             // 0. Post the remaining balance out, so the account closes at zero.
             if (plan.disposition !== 'NONE') {
                 const { weekNumber, year } = getCurrentWeek();
@@ -343,15 +353,15 @@ export async function POST(
             });
 
             for (const userRole of userRolesToRemove) {
-                // Delete the user role
-                await tx.userRole.delete({
-                    where: { id: userRole.id },
-                });
-
-                // Check if this was the user's active role
+                // Read before deleting: the delete clears activeUserRoleId, and
+                // someone with another account must be switched to it.
                 const user = await tx.user.findUnique({
                     where: { id: userRole.userId },
                     select: { activeUserRoleId: true },
+                });
+
+                await tx.userRole.delete({
+                    where: { id: userRole.id },
                 });
 
                 if (user?.activeUserRoleId === userRole.id) {
@@ -453,28 +463,24 @@ export async function POST(
                     severity: 'HIGH',
                 },
             });
-        });
+        }, LOCK_TX);
 
-        // Tell the receiving holder their account grew. Best-effort only — the
-        // money has already moved and a failed SMS must not undo it.
-        if (plan.disposition === 'TRANSFER' && destination) {
-            if (destination.holderPhone) {
-                try {
-                    const destinationBalance = await getOrganisationApprovedBalance(destination.id);
-                    await sendSms({
-                        to: formatGhanaPhone(destination.holderPhone),
-                        message: generateOrganisationTransferSms({
-                            transactionType: 'INCOME',
-                            currency: APP_CURRENCY.symbol,
-                            amount: fmt(sweptAmount),
-                            fromOrganisation: organisation.name,
-                            toOrganisation: destination.name,
-                            reason: closureNote,
-                            balance: fmt(moneyToString(destinationBalance)),
-                        }),
-                    });
-                } catch { /* delivery is best-effort */ }
-            }
+        // Tell every holder of the receiving account it grew. Best-effort only —
+        // the money has already moved and a failed SMS must not undo it.
+        if (plan.disposition === 'TRANSFER' && destination && destination.holderPhones.length > 0) {
+            try {
+                const destinationBalance = await getOrganisationApprovedBalance(destination.id);
+                const message = generateOrganisationTransferSms({
+                    transactionType: 'INCOME',
+                    currency: APP_CURRENCY.symbol,
+                    amount: fmt(sweptAmount),
+                    fromOrganisation: organisation.name,
+                    toOrganisation: destination.name,
+                    reason: closureNote,
+                    balance: fmt(moneyToString(destinationBalance)),
+                });
+                await Promise.allSettled(destination.holderPhones.map(to => sendSms({ to, message })));
+            } catch { /* delivery is best-effort */ }
         }
 
         // Tell everyone who just lost access that the account is gone and where
@@ -523,6 +529,12 @@ export async function POST(
             destination: destination ? { id: destination.id, name: destination.name } : null,
         });
     } catch (error) {
+        if (error instanceof AccountChangedError) {
+            return NextResponse.json(
+                { error: 'This account changed while it was being closed. Check its balance and pending requests, then try again.' },
+                { status: 409 }
+            );
+        }
         console.error('[close] failed:', error);
         return NextResponse.json(
             { error: 'Failed to close organisation' },

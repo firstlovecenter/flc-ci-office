@@ -61,6 +61,7 @@ export async function GET(
                             { role: 'DENOMINATION_ADMIN' },
                         ],
                     },
+                    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
                     include: {
                         user: {
                             select: {
@@ -210,6 +211,26 @@ export async function PUT(
 
         // Validate hierarchy / account type before writing
         const nextLevel = (level || currentOrganisation.level) as OrganisationLevel;
+
+        // An account can have several holders, so "the" holder cannot be replaced
+        // here: that would remove one and leave the rest unseen. Clients that
+        // still send the unchanged holder with an edit are let through.
+        if (isBankAccount(nextLevel)) {
+            const holderIds = currentOrganisation.userRoles
+                .filter((ur) => ur.role === 'COUNCIL_LEADER')
+                .map((ur) => ur.userId);
+            const changesHolder = leaderId === null
+                ? holderIds.length > 0
+                : leaderId
+                    ? !holderIds.includes(leaderId)
+                    : Boolean(leaderRefId || leaderRefEmail);
+            if (changesHolder) {
+                return NextResponse.json(
+                    { error: 'Holders are now added and removed separately from other account details. Refresh the page and try again.' },
+                    { status: 409 }
+                );
+            }
+        }
         const nextParentId = parentId === undefined ? currentOrganisation.parentId : (parentId || null);
 
         let parentLevel: OrganisationLevel | null = null;
@@ -343,60 +364,11 @@ export async function PUT(
             }
         }
 
-        // Handle leader change / unassignment
-        if (leaderId === null) {
-            if (!isBankAccount(nextLevel)) {
-                return NextResponse.json({ error: 'A church must have a leader' }, { status: 400 });
-            }
-
-            if (currentLeaderRole) {
-                const currentLeaderId = currentLeaderRole.userId;
-
-                await prisma.userRole.delete({
-                    where: { id: currentLeaderRole.id },
-                });
-
-                const oldLeaderRemainingRoles = await prisma.userRole.findMany({
-                    where: { userId: currentLeaderId },
-                });
-
-                if (oldLeaderRemainingRoles.length === 0) {
-                    await prisma.user.update({
-                        where: { id: currentLeaderId },
-                        data: {
-                            activeUserRoleId: null,
-                            activeRole: null,
-                            organisationId: null,
-                            updatedAt: new Date(),
-                        },
-                    });
-                } else {
-                    const newActiveRole = oldLeaderRemainingRoles[0];
-                    await prisma.user.update({
-                        where: { id: currentLeaderId },
-                        data: {
-                            activeUserRoleId: newActiveRole.id,
-                            activeRole: newActiveRole.role,
-                            organisationId: newActiveRole.organisationId,
-                            updatedAt: new Date(),
-                        },
-                    });
-                }
-
-                await prisma.auditLog.create({
-                    data: {
-                        id: crypto.randomUUID(),
-                        userId: session.user.id,
-                        actionType: 'UPDATE',
-                        entityType: 'Organisation',
-                        entityId: organisationId,
-                        beforeData: { leaderId: currentLeaderId, leaderName: currentLeaderRole.user?.name },
-                        afterData: { leaderId: null, leaderName: null },
-                        description: `Removed holder ${currentLeaderRole.user?.name || currentLeaderRole.user?.email} from ${name}`,
-                    },
-                });
-            }
-        } else if (leaderId) {
+        // Handle leader change. Accounts are excluded: see /holders.
+        if (leaderId === null && !isBankAccount(nextLevel)) {
+            return NextResponse.json({ error: 'A church must have a leader' }, { status: 400 });
+        }
+        if (leaderId && !isBankAccount(nextLevel)) {
             const currentLeaderId = currentLeaderRole?.userId;
             
             // Only process if leader is changing

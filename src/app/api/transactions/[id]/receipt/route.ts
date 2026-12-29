@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getApiSession } from '@/lib/auth';
+import { isHolderOf } from '@/lib/account-holders';
 import { prisma } from '@/lib/prisma';
 import { uploadToCloudinary, destroyCloudinaryAsset, publicIdFromCloudinaryUrl } from '@/lib/cloudinary';
 import { hasOrganisationAccess } from '@/lib/organisations';
@@ -48,7 +49,8 @@ export async function POST(
         return NextResponse.json({ error: 'Receipt requirement was waived for this transaction.' }, { status: 400 });
     }
 
-    // The owner may always attach their own receipt. Admins (and SuperAdmin) may
+    // The requester may always attach their own receipt, and so may any holder of
+    // the account, since a missing receipt blocks all of them. Admins (and SuperAdmin) may
     // attach receipts for any approved expense within their organisational scope.
     const isOwner = transaction.userId === session.user.id;
     const role = session.user.role;
@@ -60,7 +62,7 @@ export async function POST(
           )
         : false;
 
-    if (!isOwner && !hasScopedAccess) {
+    if (!isOwner && !hasScopedAccess && !(await isHolderOf(session.user.id, transaction.organisationId))) {
         return NextResponse.json(
             { error: 'You do not have permission to attach a receipt to this transaction.' },
             { status: 403 },

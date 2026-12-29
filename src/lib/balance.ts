@@ -1,8 +1,9 @@
 // Server-only balance computations. Always uses Decimal arithmetic; never
 // coerces transaction amounts through JS Number.
 import { prisma } from '@/lib/prisma';
-import { sumDecimals, toDecimal, type Money } from '@/lib/money';
+import { gt, isPositive, moneyToString, sumDecimals, toDecimal, type Money } from '@/lib/money';
 import { getDescendantOrganisationIds } from '@/lib/organisations';
+import type { Db } from '@/lib/account-lock';
 
 interface BalanceParts {
     income: Money;
@@ -17,18 +18,22 @@ interface BalanceParts {
  * @param includeDescendants If false, only transactions on this exact
  *   organisation are summed. If true, descendants are included.
  *
+ * @param db Pass the transaction client when the account is locked, so the
+ *   balance is read under that lock.
+ *
  * Uses each transaction's `amountInBase` when present, otherwise falls back
  * to `amount`. With a single-currency setup these are equivalent.
  */
 export async function getOrganisationBalance(
     organisationId: string,
     includeDescendants: boolean = false,
+    db: Db = prisma,
 ): Promise<BalanceParts> {
     const organisationIds = includeDescendants
         ? await getDescendantOrganisationIds(organisationId)
         : [organisationId];
 
-    const transactions = await prisma.transaction.findMany({
+    const transactions = await db.transaction.findMany({
         where: {
             organisationId: { in: organisationIds },
             status: 'APPROVED',
@@ -59,8 +64,8 @@ export async function getOrganisationBalance(
  * (no descendants). This is the value that expense-request validation must
  * compare against.
  */
-export async function getOrganisationApprovedBalance(organisationId: string): Promise<Money> {
-    const { balance } = await getOrganisationBalance(organisationId, false);
+export async function getOrganisationApprovedBalance(organisationId: string, db: Db = prisma): Promise<Money> {
+    const { balance } = await getOrganisationBalance(organisationId, false, db);
     return balance;
 }
 
@@ -76,10 +81,11 @@ export async function getOrganisationApprovedBalance(organisationId: string): Pr
 export async function getOrganisationAvailableBalance(
     organisationId: string,
     excludeTransactionId?: string,
+    db: Db = prisma,
 ): Promise<Money> {
-    const approved = await getOrganisationApprovedBalance(organisationId);
+    const approved = await getOrganisationApprovedBalance(organisationId, db);
 
-    const pendingExpenses = await prisma.transaction.findMany({
+    const pendingExpenses = await db.transaction.findMany({
         where: {
             organisationId,
             status: 'PENDING',
@@ -91,6 +97,25 @@ export async function getOrganisationAvailableBalance(
 
     const committed = sumDecimals(pendingExpenses.map(t => t.amountInBase ?? t.amount));
     return approved.minus(committed);
+}
+
+/**
+ * Why a withdrawal cannot be approved against the account's available balance,
+ * or null when it can. Call with the account locked, on the same client.
+ */
+export async function approvalFundsError(
+    db: Db,
+    tx: { id: string; organisationId: string },
+    amount: Money,
+): Promise<string | null> {
+    const available = await getOrganisationAvailableBalance(tx.organisationId, tx.id, db);
+    if (!isPositive(available)) {
+        return 'Insufficient balance. This account has no remaining balance after accounting for other pending requests.';
+    }
+    if (gt(amount, available)) {
+        return `Insufficient balance. Available after other pending requests: ${moneyToString(available)}. This withdrawal is ${moneyToString(amount)}.`;
+    }
+    return null;
 }
 
 export { toDecimal };

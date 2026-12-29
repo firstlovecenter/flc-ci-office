@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { getApiSession } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 import { getDescendantOrganisationIds } from '@/lib/organisations';
-import { getOverdueUnreceiptedApprovals, RECEIPT_ENFORCEMENT_START_DATE } from '@/lib/receipt-compliance';
+import { getAccountOverdueReceipts, getOwnOverdueReceipts, RECEIPT_ENFORCEMENT_START_DATE } from '@/lib/receipt-compliance';
 
 export const dynamic = 'force-dynamic';
 
@@ -38,7 +38,7 @@ export async function GET() {
         }
         const inScope = scope ? { organisationId: { in: scope } } : {};
 
-        const [stalePending, pending, overdueInScope, ownOverdue, publicRequests, accounts] = await Promise.all([
+        const [stalePending, pending, overdueInScope, holderOverdue, publicRequests, accounts] = await Promise.all([
             isAdmin ? prisma.transaction.count({
                 where: { ...inScope, status: 'PENDING', type: 'EXPENSE', createdAt: { lt: new Date(now - STALE_MS) }, NOT: { description: { startsWith: 'CORRECTION:' } } },
             }) : Promise.resolve(0),
@@ -52,7 +52,9 @@ export async function GET() {
                     files: { none: {} },
                 },
             }) : Promise.resolve(0),
-            isAdmin ? Promise.resolve([]) : getOverdueUnreceiptedApprovals(session.user.id),
+            isAdmin ? Promise.resolve([])
+                : role === 'COUNCIL_LEADER' && orgId ? getAccountOverdueReceipts(orgId, session.user.id)
+                    : getOwnOverdueReceipts(session.user.id),
             isSuperAdmin
                 ? prisma.publicExpenseRequest.count({ where: { status: 'PENDING' } })
                 : isCampusAdmin && orgId
@@ -84,7 +86,7 @@ export async function GET() {
             isAdmin,
             stalePending,
             pending,
-            overdueReceipts: isAdmin ? overdueInScope : ownOverdue.length,
+            overdueReceipts: isAdmin ? overdueInScope : holderOverdue.length,
             publicRequests,
             overdrawnAccounts: overdrawn,
         }, { headers: { 'Cache-Control': 'private, no-store, no-cache, must-revalidate' } });

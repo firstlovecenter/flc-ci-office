@@ -3,13 +3,18 @@ import { prisma } from '@/lib/prisma';
 import { getApiSession } from '@/lib/auth';
 import crypto from 'crypto';
 import { hasOrganisationAccess } from '@/lib/organisations';
-import { sendSms } from '@/lib/sms';
+import { formatGhanaPhone, sendSms } from '@/lib/sms';
 import { generateTransactionApprovedSms, generateTransactionDeclinedSms, generateTransactionChargeSms, generateCreditAlertSms, generateDebitAlertSms, generateTransactionEditNotificationSms, generateApproverApprovedSms, generateApproverDeclinedSms } from '@/lib/sms-templates';
 import { formatNumber, isWeekLocked, getWeekFromDate } from '@/lib/utils';
 import { toDecimal, eq, gt, isPositive, moneyToString, toMoney2dp } from '@/lib/money';
-import { getOrganisationApprovedBalance, getOrganisationAvailableBalance } from '@/lib/balance';
+import { approvalFundsError, getOrganisationApprovedBalance } from '@/lib/balance';
+import { isRecordNotFound, lockAccount, LOCK_TX } from '@/lib/account-lock';
+import { getHolderPhones } from '@/lib/account-holders';
 import { hasAccountBalance } from '@/lib/org-model';
 import { getAppCurrency } from '@/lib/currency';
+
+/** Whether two stored numbers are the same phone, however each was typed. */
+const samePhone = (a: string, b: string | null | undefined) => !!b && formatGhanaPhone(a) === formatGhanaPhone(b);
 
 export async function PUT(
     request: Request,
@@ -173,17 +178,6 @@ export async function PUT(
                     });
                     if (!dept || !dept.level) continue;
 
-                    const leaderRole = dept.level === 'DENOMINATION' ? 'DENOMINATION_LEADER' :
-                        dept.level === 'OVERSIGHT' ? 'OVERSIGHT_LEADER' :
-                        dept.level === 'CAMPUS' ? 'CAMPUS_LEADER' :
-                        dept.level === 'STREAM' ? 'STREAM_LEADER' :
-                        'COUNCIL_LEADER';
-
-                    const leaders = await prisma.userRole.findMany({
-                        where: { role: leaderRole, organisationId: deptId },
-                        include: { user: { select: { phone: true, email: true, name: true, archived: true } } },
-                    });
-
                     const smsMessage = generateTransactionEditNotificationSms({
                         organisationName: dept.name,
                         description: existingTransaction.description || description,
@@ -191,8 +185,8 @@ export async function PUT(
                         editedBy: session.user.name || 'Admin',
                     });
 
-                    for (const lr of leaders.filter(ur => !ur.user.archived)) {
-                        if (lr.user.phone) await sendSms({ to: lr.user.phone!, message: smsMessage }).catch(() => {});
+                    for (const phone of await getHolderPhones(deptId, dept.level)) {
+                        await sendSms({ to: phone, message: smsMessage }).catch(() => {});
                     }
                 }
             } catch (smsError) {
@@ -269,27 +263,6 @@ export async function PATCH(
             }
         }
 
-        // Balance check at approval time — prevents overdrafts from concurrent pending requests.
-        // Available balance = approved balance minus all OTHER pending expenses for this account.
-        if (status === 'APPROVED' && transaction.type === 'EXPENSE' && hasAccountBalance(transaction.organisation.accountType)) {
-            const amountToApprove = toDecimal(approvedAmount !== undefined ? approvedAmount : transaction.amount);
-            const available = await getOrganisationAvailableBalance(transaction.organisationId, transactionId);
-
-            if (!isPositive(available)) {
-                return NextResponse.json(
-                    { error: 'Insufficient balance. This account has no remaining balance after accounting for other pending requests.' },
-                    { status: 400 }
-                );
-            }
-
-            if (gt(amountToApprove, available)) {
-                return NextResponse.json(
-                    { error: `Insufficient balance. Available after other pending requests: ${moneyToString(available)}. This withdrawal is ${moneyToString(amountToApprove)}.` },
-                    { status: 400 }
-                );
-            }
-        }
-
         // Update transaction status
         let finalApprovedAmount = transaction.amount;
         if (status === 'APPROVED' && approvedAmount !== undefined) {
@@ -300,43 +273,62 @@ export async function PATCH(
         // amount on the record instead of silently overwriting it.
         const amountWasChanged = status === 'APPROVED' && approvedAmount !== undefined && !eq(transaction.amount, approvedAmount);
 
-        const updatedTransaction = await prisma.transaction.update({
-            where: { id: transactionId },
-            data: {
-                status,
-                amount: status === 'APPROVED' && approvedAmount !== undefined ? approvedAmount : transaction.amount,
-                requestedAmount: amountWasChanged ? transaction.amount : undefined,
-                approvedBy: status === 'APPROVED' ? session.user.id : undefined,
-                approvedAt: status === 'APPROVED' ? new Date() : undefined,
-                rejectedBy: status === 'REJECTED' ? session.user.id : undefined,
-                rejectedAt: status === 'REJECTED' ? new Date() : undefined,
-                rejectionReason: status === 'REJECTED' ? rejectionReason : undefined,
-            },
-            include: { organisation: {
-                    select: {
-                        id: true,
-                        name: true,
-                        level: true,
+        // Check funds and record the decision under one account lock, so two
+        // approvals on the same account cannot both spend the same balance. The
+        // update only matches a pending request: a second approver, or the
+        // requester cancelling at the same moment, cannot be overwritten.
+        const outcome = await prisma.$transaction(async (tx) => {
+            await lockAccount(tx, transaction.organisationId);
+            if (status === 'APPROVED' && transaction.type === 'EXPENSE' && hasAccountBalance(transaction.organisation.accountType)) {
+                const fundsError = await approvalFundsError(tx, transaction, toDecimal(finalApprovedAmount));
+                if (fundsError) return { error: fundsError };
+            }
+            const updated = await tx.transaction.update({
+                where: { id: transactionId, status: 'PENDING' },
+                data: {
+                    status,
+                    amount: status === 'APPROVED' && approvedAmount !== undefined ? approvedAmount : transaction.amount,
+                    requestedAmount: amountWasChanged ? transaction.amount : undefined,
+                    approvedBy: status === 'APPROVED' ? session.user.id : undefined,
+                    approvedAt: status === 'APPROVED' ? new Date() : undefined,
+                    rejectedBy: status === 'REJECTED' ? session.user.id : undefined,
+                    rejectedAt: status === 'REJECTED' ? new Date() : undefined,
+                    rejectionReason: status === 'REJECTED' ? rejectionReason : undefined,
+                },
+                include: { organisation: {
+                        select: {
+                            id: true,
+                            name: true,
+                            level: true,
+                        },
+                    },
+                    user: {
+                        select: {
+                            id: true,
+                            name: true,
+                            email: true,
+                            phone: true,
+                        },
+                    },
+                    currency: {
+                        select: {
+                            id: true,
+                            code: true,
+                            name: true,
+                            symbol: true,
+                        },
                     },
                 },
-                user: {
-                    select: {
-                        id: true,
-                        name: true,
-                        email: true,
-                        phone: true,
-                    },
-                },
-                currency: {
-                    select: {
-                        id: true,
-                        code: true,
-                        name: true,
-                        symbol: true,
-                    },
-                },
-            },
+            });
+            return { updated };
+        }, LOCK_TX).catch((error: unknown) => {
+            if (isRecordNotFound(error)) return { error: 'This request has already been decided or cancelled. Refresh to see its current state.', updated: undefined };
+            throw error;
         });
+        if (outcome.updated === undefined) {
+            return NextResponse.json({ error: outcome.error }, { status: 400 });
+        }
+        const updatedTransaction = outcome.updated;
 
         // Create transaction charge as DEBIT (EXPENSE) if charges are specified.
         // Use Decimal arithmetic so the stored values are exact.
@@ -370,36 +362,9 @@ export async function PATCH(
 
             // Send SMS notification to the organisation leader about the charge
             try {
-                // Find the organisation leader based on organisation level
-                const leaderRole = updatedTransaction.organisation.level === 'DENOMINATION' ? 'DENOMINATION_LEADER' :
-                                  updatedTransaction.organisation.level === 'OVERSIGHT' ? 'OVERSIGHT_LEADER' :
-                                  updatedTransaction.organisation.level === 'CAMPUS' ? 'CAMPUS_LEADER' :
-                                  updatedTransaction.organisation.level === 'STREAM' ? 'STREAM_LEADER' :
-                                  'COUNCIL_LEADER';
+                const holderPhones = await getHolderPhones(updatedTransaction.organisation.id, updatedTransaction.organisation.level);
 
-                const organisationLeaderRoles = await prisma.userRole.findMany({
-                    where: {
-                        role: leaderRole,
-                        organisationId: updatedTransaction.organisation.id,
-                    },
-                    include: {
-                        user: {
-                            select: {
-                                phone: true,
-                                email: true,
-                                name: true,
-                                archived: true,
-                            },
-                        },
-                    },
-                });
-
-                // Filter active users
-                const leaders = organisationLeaderRoles
-                    .filter(ur => !ur.user.archived)
-                    .map(ur => ({ phone: ur.user.phone, email: ur.user.email, name: ur.user.name }));
-
-                if (leaders.length > 0) {
+                if (holderPhones.length > 0) {
                     const currencySymbol = updatedTransaction.currency?.symbol || '$';
                     const chargeRef = transaction.id.substring(0, 8);
                     const chargeDesc = transaction.description.substring(0, 25) + (transaction.description.length > 25 ? '...' : '');
@@ -412,20 +377,14 @@ export async function PATCH(
                         description: chargeDesc,
                     });
 
-                    for (const leader of leaders) {
-                        try {
-                            // The creator's approval SMS already states the charge, so skip
-                            // them here to avoid a separate, duplicate charge message.
-                            if (leader.phone && leader.phone === updatedTransaction.user.phone) {
-                                console.log(`[SMS] Skipping charge notification for ${leader.phone}; included in approval SMS`);
-                                continue;
-                            }
-                            if (leader.phone) {
-                                await sendSms({ to: leader.phone, message: smsMessage }).catch(() => false);
-                            }
-                            } catch (err) {
-                            console.error('Failed to send charge notification to leader:', err);
+                    for (const phone of holderPhones) {
+                        // The creator's approval SMS already states the charge, so skip
+                        // them here to avoid a separate, duplicate charge message.
+                        if (samePhone(phone, updatedTransaction.user.phone)) {
+                            console.log(`[SMS] Skipping charge notification for ${phone}; included in approval SMS`);
+                            continue;
                         }
+                        await sendSms({ to: phone, message: smsMessage }).catch(() => false);
                     }
                 }
             } catch (smsError) {
@@ -554,37 +513,9 @@ export async function PATCH(
         // Send credit/debit alert SMS to the organisation leader when approved
         if (status === 'APPROVED') {
             try {
-                // Determine the leader role based on organisation level
-                const leaderRole = updatedTransaction.organisation.level === 'DENOMINATION' ? 'DENOMINATION_LEADER' :
-                                  updatedTransaction.organisation.level === 'OVERSIGHT' ? 'OVERSIGHT_LEADER' :
-                                  updatedTransaction.organisation.level === 'CAMPUS' ? 'CAMPUS_LEADER' :
-                                  updatedTransaction.organisation.level === 'STREAM' ? 'STREAM_LEADER' :
-                                  'COUNCIL_LEADER';
+                const holderPhones = await getHolderPhones(updatedTransaction.organisation.id, updatedTransaction.organisation.level);
 
-                // Find all users with the leader role for this organisation
-                const organisationLeaderRoles = await prisma.userRole.findMany({
-                    where: {
-                        role: leaderRole,
-                        organisationId: updatedTransaction.organisation.id,
-                    },
-                    include: {
-                        user: {
-                            select: {
-                                phone: true,
-                                email: true,
-                                name: true,
-                                archived: true,
-                            },
-                        },
-                    },
-                });
-
-                // Filter active users
-                const leaders = organisationLeaderRoles
-                    .filter(ur => !ur.user.archived)
-                    .map(ur => ({ phone: ur.user.phone, email: ur.user.email, name: ur.user.name }));
-
-                if (leaders.length > 0) {
+                if (holderPhones.length > 0) {
                     const balance = await getOrganisationApprovedBalance(updatedTransaction.organisation.id);
 
                     const currencySymbol = updatedTransaction.currency?.symbol || '$';
@@ -613,22 +544,16 @@ export async function PATCH(
                         });
                     }
 
-                    // Send to all leaders, except the creator who already received the
-                    // approval SMS (which carries the same balance) — merges the two
-                    // messages a requesting leader would otherwise get into one.
-                    for (const leader of leaders) {
-                        try {
-                            if (leader.phone && leader.phone === creatorNotifiedPhone) {
-                                console.log(`[SMS] Skipping ${updatedTransaction.type === 'INCOME' ? 'credit' : 'debit'} alert for ${leader.phone}; already notified via approval SMS`);
-                                continue;
-                            }
-                            if (leader.phone) {
-                                console.log(`[SMS] Sending ${updatedTransaction.type === 'INCOME' ? 'credit' : 'debit'} alert to leader: ${leader.phone}`);
-                                await sendSms({ to: leader.phone, message: alertMessage }).catch(() => false);
-                            }
-                        } catch (err) {
-                            console.error(`[SMS] Failed to send alert to leader:`, err);
+                    // Send to every holder except the creator, whose approval SMS
+                    // already carries the same balance.
+                    const alertType = updatedTransaction.type === 'INCOME' ? 'credit' : 'debit';
+                    for (const phone of holderPhones) {
+                        if (samePhone(phone, creatorNotifiedPhone)) {
+                            console.log(`[SMS] Skipping ${alertType} alert for ${phone}; already notified via approval SMS`);
+                            continue;
                         }
+                        console.log(`[SMS] Sending ${alertType} alert to holder: ${phone}`);
+                        await sendSms({ to: phone, message: alertMessage }).catch(() => false);
                     }
                 }
             } catch (smsError) {

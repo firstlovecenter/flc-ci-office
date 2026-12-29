@@ -5,6 +5,9 @@ import { hasOrganisationAccess } from '@/lib/organisations';
 import { canAdministerOrganisation } from '@/lib/roles';
 import { getOrganisationApprovedBalance } from '@/lib/balance';
 import { isBankAccount, hasAccountBalance } from '@/lib/org-model';
+import { lockAccount, LOCK_TX } from '@/lib/account-lock';
+import { getAccountHolders } from '@/lib/account-holders';
+import { uniquePhones } from '@/lib/holders';
 import { createAuditLog } from '@/lib/audit';
 import { sendSms, formatGhanaPhone } from '@/lib/sms';
 import { generateOrganisationTransferSms } from '@/lib/sms-templates';
@@ -12,10 +15,9 @@ import { sendPushNotification } from '@/lib/notifications';
 import { APP_CURRENCY } from '@/lib/currency-constants';
 import { getCurrentWeek } from '@/lib/utils';
 import crypto from 'crypto';
+import type { OrganisationLevel } from '@prisma/client';
 
 export const dynamic = 'force-dynamic';
-
-const LEADER_ROLES = ['COUNCIL_LEADER', 'STREAM_LEADER', 'CAMPUS_LEADER', 'OVERSIGHT_LEADER', 'DENOMINATION_LEADER'] as const;
 
 const fmt = (v: unknown) =>
     Number(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -71,14 +73,8 @@ export async function POST(request: Request) {
         const cents = Math.round(value * 100);
 
         const [from, to] = await Promise.all([
-            prisma.organisation.findUnique({
-                where: { id: fromAccountId },
-                include: { userRoles: { where: { role: { in: [...LEADER_ROLES] } }, include: { user: true } } },
-            }),
-            prisma.organisation.findUnique({
-                where: { id: toAccountId },
-                include: { userRoles: { where: { role: { in: [...LEADER_ROLES] } }, include: { user: true } } },
-            }),
+            prisma.organisation.findUnique({ where: { id: fromAccountId } }),
+            prisma.organisation.findUnique({ where: { id: toAccountId } }),
         ]);
 
         if (!from || !to) return NextResponse.json({ error: 'Account not found' }, { status: 404 });
@@ -110,15 +106,6 @@ export async function POST(request: Request) {
             );
         }
 
-        const sourceBalance = await getOrganisationApprovedBalance(fromAccountId);
-        const availableCents = Math.round(Number(sourceBalance) * 100);
-        if (availableCents < cents) {
-            return NextResponse.json(
-                { error: `Insufficient balance. ${from.name} holds ${APP_CURRENCY.symbol}${fmt(sourceBalance)}` },
-                { status: 400 }
-            );
-        }
-
         const now = new Date();
         const transferId = crypto.randomUUID();
         const label = reason.trim();
@@ -138,15 +125,28 @@ export async function POST(request: Request) {
             updatedAt: now,
         };
 
-        // One database transaction: both legs land, or neither does.
-        const [debit, credit] = await prisma.$transaction([
-            prisma.transaction.create({
-                data: { ...base, id: crypto.randomUUID(), organisationId: fromAccountId, type: 'EXPENSE', transferDirection: 'OUT' },
-            }),
-            prisma.transaction.create({
-                data: { ...base, id: crypto.randomUUID(), organisationId: toAccountId, type: 'INCOME', transferDirection: 'IN' },
-            }),
-        ]);
+        // One database transaction: both legs land, or neither does. The source
+        // balance is read under the account lock so a withdrawal approved at the
+        // same moment cannot spend the money being moved.
+        const outcome = await prisma.$transaction(async (tx) => {
+            await lockAccount(tx, fromAccountId, toAccountId);
+            const sourceBalance = await getOrganisationApprovedBalance(fromAccountId, tx);
+            if (Math.round(Number(sourceBalance) * 100) < cents) {
+                return { error: `Insufficient balance. ${from.name} holds ${APP_CURRENCY.symbol}${fmt(sourceBalance)}` };
+            }
+            return {
+                debit: await tx.transaction.create({
+                    data: { ...base, id: crypto.randomUUID(), organisationId: fromAccountId, type: 'EXPENSE', transferDirection: 'OUT' },
+                }),
+                credit: await tx.transaction.create({
+                    data: { ...base, id: crypto.randomUUID(), organisationId: toAccountId, type: 'INCOME', transferDirection: 'IN' },
+                }),
+            };
+        }, LOCK_TX);
+        if (outcome.error !== undefined) {
+            return NextResponse.json({ error: outcome.error }, { status: 400 });
+        }
+        const { debit, credit } = outcome;
 
         const [fromBalance, toBalance] = await Promise.all([
             getOrganisationApprovedBalance(fromAccountId),
@@ -170,15 +170,15 @@ export async function POST(request: Request) {
             metadata: { transferId, fromAccountId, toAccountId },
         });
 
-        // Notify both account holders. Never let a delivery failure roll back a
+        // Notify every holder of both accounts. Never let a delivery failure roll back a
         // posted transfer — the money has already moved.
         const notify = async (
-            org: typeof from,
+            org: { id: string; level: OrganisationLevel | null },
             balanceAfter: unknown,
             transactionType: 'INCOME' | 'EXPENSE',
         ) => {
-            const holder = org.userRoles[0]?.user;
-            if (!holder) return;
+            const holders = await getAccountHolders(org.id, org.level);
+            if (holders.length === 0) return;
             const message = generateOrganisationTransferSms({
                 transactionType,
                 currency: APP_CURRENCY.symbol,
@@ -188,14 +188,14 @@ export async function POST(request: Request) {
                 reason: label,
                 balance: fmt(balanceAfter),
             });
-            if (holder.phone) {
-                try { await sendSms({ to: formatGhanaPhone(holder.phone), message }); } catch { /* delivery is best-effort */ }
+            for (const phone of uniquePhones(holders, formatGhanaPhone)) {
+                try { await sendSms({ to: phone, message }); } catch { /* delivery is best-effort */ }
             }
             // Push is currently a no-op (the PushSubscription model is not in the
             // schema yet) but wiring it here means transfers light up with the
             // rest of the app the moment it is re-enabled.
             try {
-                await sendPushNotification([holder.id], {
+                await sendPushNotification(holders.map(h => h.id), {
                     title: transactionType === 'EXPENSE' ? 'Funds transferred out' : 'Funds received',
                     body: message,
                     url: '/transactions',

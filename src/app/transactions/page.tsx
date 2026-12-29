@@ -98,6 +98,9 @@ function TransactionsPageContent() {
     // Any admin role may attach receipts within their organisational scope. The
     // transaction list is already scoped server-side, so a visible approved
     // expense is one this admin is allowed to act on (the API re-checks too).
+    /** Who entered a transaction, or null for the system administrator's entries. */
+    const requesterName = (tx: TransactionWithDetails) =>
+        tx.user?.email === 'skaduteye@gmail.com' ? null : tx.user?.name || tx.user?.email || null;
     const canUploadReceiptAsAdmin = session?.user?.role === 'SUPERADMIN' || session?.user?.role?.endsWith('_ADMIN') || false;
     const isLeader = session?.user?.role?.includes('LEADER') || false;
     const baseCurrency = APP_CURRENCY;
@@ -330,7 +333,7 @@ function TransactionsPageContent() {
                                     <div className="min-w-0 flex-1">
                                         <p className="font-semibold text-foreground truncate text-sm">{tx.description}</p>
                                         <p className="text-xs text-primary font-medium mt-0.5">{tx.organisation.name}</p>
-                                        <p className="text-xs text-muted-foreground">{new Date(tx.createdAt).toLocaleDateString()}</p>
+                                        <p className="text-xs text-muted-foreground truncate">{new Date(tx.createdAt).toLocaleDateString()}{requesterName(tx) && ` · ${requesterName(tx)}`}</p>
                                     </div>
                                     <div className="text-right shrink-0">
                                         <p className={cn('font-bold text-sm', tx.type === 'INCOME' ? 'text-success' : 'text-destructive')}>
@@ -385,7 +388,7 @@ function TransactionsPageContent() {
                                                         )}
                                                         {tx.files?.length > 0 && <Badge variant="outline" className="h-4 text-[0.6rem] gap-0.5"><Paperclip className="h-2.5 w-2.5" />Receipt</Badge>}
                                                     </div>
-                                                    {tx.user?.email !== 'skaduteye@gmail.com' && <p className="text-xs text-muted-foreground">By: {tx.user?.name || tx.user?.email}</p>}
+                                                    {requesterName(tx) && <p className="text-xs text-muted-foreground">{tx.type === 'EXPENSE' ? 'Requested by' : 'By'} {requesterName(tx)}</p>}
                                                 </td>
                                                 <td className="px-4 py-2.5 text-right font-bold text-destructive">{tx.type === 'EXPENSE' && tx.status === 'APPROVED' ? fmtAmt(tx) : '—'}</td>
                                                 <td className="px-4 py-2.5 text-right font-bold text-success">{tx.type === 'INCOME' && tx.status === 'APPROVED' ? fmtAmt(tx) : '—'}</td>
@@ -470,7 +473,10 @@ function TransactionsPageContent() {
                     const receipts = tx.files || [];
                     const hasReceipt = receipts.length > 0;
                     const isOwner = session?.user?.id === tx.userId;
-                    const canUpload = tx.status === 'APPROVED' && !tx.receiptWaived && (isOwner || canUploadReceiptAsAdmin);
+                    // A missing receipt blocks every holder, so any of them may add it.
+                    const isCoHolder = session?.user?.role === 'COUNCIL_LEADER'
+                        && session.user.activeUserRole?.organisationId === tx.organisationId;
+                    const canUpload = tx.status === 'APPROVED' && !tx.receiptWaived && (isOwner || isCoHolder || canUploadReceiptAsAdmin);
                     // Only the approving admin (not the requester) may waive the receipt requirement.
                     const canWaive = tx.status === 'APPROVED' && !hasReceipt && !tx.receiptWaived && canUploadReceiptAsAdmin;
                     const balanceAfter = runningBalanceMeaningful ? runningBalanceById.get(tx.id) : undefined;
@@ -494,7 +500,7 @@ function TransactionsPageContent() {
                                 <DetailGrid items={[
                                     { label: 'Type', value: <StatusBadge map={TRANSACTION_TYPE} status={tx.type} /> },
                                     { label: 'Church', value: tx.organisation?.name },
-                                    { label: 'Submitted by', value: tx.user?.name },
+                                    { label: 'Requested by', value: tx.user?.name },
                                     { label: 'Email', value: tx.user?.email },
                                     tx.transferId && { label: 'Transfer', value: tx.transferDirection === 'OUT' ? 'Transfer out' : 'Transfer in' },
                                     !!tx.weekNumber && { label: 'Week', value: `Week ${tx.weekNumber}, ${tx.year}${tx.locked ? ' · locked' : ''}` },

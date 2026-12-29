@@ -16,6 +16,7 @@ import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { cn } from '@/lib/utils';
 import { isBankAccount } from '@/lib/org-model';
+import { formatHolderNames, holdersFrom, type Leader } from '@/lib/holders';
 import { useColorMode } from '@/app/providers';
 import { getExpenseWindowStatus, getMsUntilExpenseWindowOpens } from '@/lib/expense-window';
 import { useWithdrawalEligibility } from '@/hooks/useWithdrawalEligibility';
@@ -159,7 +160,7 @@ export default function DashboardPage() {
     }>({ income: '0', expense: '0', balance: '0', availableBalance: '0', pendingTotal: '0', weeklyIncome: '0', chartData: [], superAdminStats: undefined });
 
     const [baseCurrency, setBaseCurrency] = useState<{ code: string; symbol: string } | null>(null);
-    const [organisationLeader, setOrganisationLeader] = useState<{ name: string; image: string | null } | null>(null);
+    const [leaders, setLeaders] = useState<Leader[]>([]);
     const [loading, setLoading] = useState(true);
     const [chartOffset, setChartOffset] = useState(0);
     const [chartLoading, setChartLoading] = useState(false);
@@ -187,10 +188,7 @@ export default function DashboardPage() {
                     const deptRes = await fetch(`/api/organisations/${userData.organisation.id}`);
                     if (deptRes.ok) {
                         const deptData = await deptRes.json();
-                        const leaderRole = deptData.userRoles?.find((ur: any) =>
-                            ['COUNCIL_LEADER', 'STREAM_LEADER', 'CAMPUS_LEADER', 'OVERSIGHT_LEADER', 'DENOMINATION_LEADER'].includes(ur.role)
-                        );
-                        if (leaderRole?.user) setOrganisationLeader(leaderRole.user);
+                        setLeaders(holdersFrom(deptData.userRoles));
                     }
                 } catch { /* ignore */ }
             }
@@ -305,8 +303,9 @@ export default function DashboardPage() {
     const leaderRoles = [Role.DENOMINATION_LEADER, Role.OVERSIGHT_LEADER, Role.CAMPUS_LEADER, Role.STREAM_LEADER, Role.COUNCIL_LEADER] as Role[];
     const isLeader = userRole && leaderRoles.includes(userRole);
     const isAccountHolder = userRole === Role.COUNCIL_LEADER || isBankAccount(session?.user?.organisationLevel);
-    const holdingOwnAccount = isAccountHolder && organisationLeader?.name && session?.user?.name
-        && organisationLeader.name === session.user.name;
+    const organisationLeader = leaders.find(l => l.id === session?.user?.id) ?? leaders[0];
+    const holdingOwnAccount = isAccountHolder && leaders.some(l => l.id === session?.user?.id);
+    const coHolders = leaders.filter(l => l.id !== session?.user?.id);
 
     const getStatColor = (type: string, balance?: number | string): string => {
         const b = balance !== undefined ? Number(balance) : undefined;
@@ -376,14 +375,14 @@ export default function DashboardPage() {
                 subtitle={isSuperAdmin
                     ? 'What needs you first, then the system at a glance.'
                     : holdingOwnAccount
-                        ? 'Request withdrawals and track your account balance.'
+                        ? `${coHolders.length ? `Held with ${formatHolderNames(coHolders)}. ` : ''}Request withdrawals and track your account balance.`
                         : organisationLeader
-                            ? `Led by ${organisationLeader.name}`
+                            ? `${isAccountHolder ? 'Held' : 'Led'} by ${formatHolderNames(leaders)}`
                             : "Here's what's happening with your finances today."}
                 avatar={!isSuperAdmin && organisationLeader ? (
                     <Avatar className="size-14 shrink-0 border border-border">
-                        {organisationLeader.image && <AvatarImage src={organisationLeader.image} alt={organisationLeader.name} />}
-                        <AvatarFallback className="text-xl">{organisationLeader.name.charAt(0)}</AvatarFallback>
+                        {organisationLeader.image && <AvatarImage src={organisationLeader.image} alt={organisationLeader.name ?? ''} />}
+                        <AvatarFallback className="text-xl">{(organisationLeader.name || '?').charAt(0)}</AvatarFallback>
                     </Avatar>
                 ) : undefined}
             />

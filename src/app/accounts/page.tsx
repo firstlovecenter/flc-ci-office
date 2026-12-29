@@ -20,9 +20,12 @@ import { ACCOUNT_STATUS, StatusBadge } from '@/components/ui/status';
 import { DetailGrid, RecordSheet, SheetSection } from '@/components/ui/record-sheet';
 import { FilterPills, ListSkeleton, ListToolbar } from '@/components/ui/list-toolbar';
 import { OrgBalance } from '@/components/OrgBalance';
+import { formatHolderNames, holdersFrom } from '@/lib/holders';
 import { useUrlState } from '@/hooks/useUrlState';
 import EditOrganisationDialog from '@/components/EditOrganisationDialog';
 import TransferFundsDialog from '@/components/TransferFundsDialog';
+
+type Person = { id: string; name?: string | null; email?: string | null; image?: string | null };
 
 /** A bank-account row as returned by /api/organisations, with the relations it expands. */
 type AccountRow = {
@@ -34,7 +37,7 @@ type AccountRow = {
     isActive?: boolean;
     closedAt?: string | null;
     closureReason?: string | null;
-    userRoles?: { role?: string | null; user?: { id: string; name?: string | null; email?: string | null; image?: string | null } | null }[];
+    userRoles?: { role?: string | null; user?: Person | null }[];
 };
 
 const isClosedAccount = (acct: { isActive?: boolean }) => acct.isActive === false;
@@ -125,12 +128,12 @@ function AccountsPageContent() {
     const filteredAccounts = accounts.filter((acct: any) => (activeTab === 'closed') === isClosedAccount(acct)).filter((acct: any) => {
         if (!searchQuery.trim()) return true;
         const q = searchQuery.toLowerCase();
-        const holder = acct.userRoles?.find((ur: any) => ur.role?.includes('LEADER'))?.user?.name || '';
+        const holderNames = holdersFrom<Person>(acct.userRoles).map(h => `${h.name ?? ''} ${h.email ?? ''}`).join(' ');
         const manager = acct.userRoles?.find((ur: any) => ur.role?.includes('ADMIN'))?.user?.name || '';
         const campusName = acct.parent?.name || '';
         return (
             acct.name.toLowerCase().includes(q) ||
-            holder.toLowerCase().includes(q) ||
+            holderNames.toLowerCase().includes(q) ||
             manager.toLowerCase().includes(q) ||
             campusName.toLowerCase().includes(q)
         );
@@ -236,7 +239,8 @@ function AccountsPageContent() {
             ) : (
                 <ul className="divide-y divide-border overflow-hidden rounded-2xl border border-border bg-card shadow-xs">
                     {filteredAccounts.map((acct: any) => {
-                        const holder = acct.userRoles?.find((ur: any) => ur.role?.includes('LEADER'))?.user;
+                        const holders = holdersFrom<Person>(acct.userRoles);
+                        const holder = holders[0];
                         const closed = isClosedAccount(acct);
                         return (
                             <li key={acct.id}>
@@ -252,7 +256,7 @@ function AccountsPageContent() {
                                         <span className="block truncate text-xs text-muted-foreground">
                                             {closed
                                                 ? `Closed${acct.closedAt ? ` ${new Date(acct.closedAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}` : ''}${acct.closureReason ? ` · ${acct.closureReason}` : ''}`
-                                                : `${holder ? (holder.name || holder.email) : 'No holder yet'}${!campusParam && acct.parent?.name ? ` · ${acct.parent.name}` : ''}`}
+                                                : `${formatHolderNames(holders) || 'No holder yet'}${!campusParam && acct.parent?.name ? ` · ${acct.parent.name}` : ''}`}
                                         </span>
                                     </span>
                                     <ChevronRight className="size-4 shrink-0 text-muted-foreground/60" />
@@ -300,7 +304,7 @@ function AccountsPageContent() {
                                         </li>
                                     ))}
                                 </ul>
-                            ) : <p className="text-sm text-muted-foreground">No holder yet. Edit the account to assign one.</p>}
+                            ) : <p className="text-sm text-muted-foreground">No holder yet. Edit the account to add one or more.</p>}
                         </SheetSection>
                         {isClosedAccount(selected) && (
                             <SheetSection title="Closure">
@@ -344,6 +348,7 @@ function AccountsPageContent() {
                 organisations={allOrganisations}
                 onSave={handleSaveEdit}
                 onOrganisationClosed={handleAccountClosed}
+                onHoldersChanged={fetchAccounts}
             />
         </div>
     );
