@@ -11,8 +11,10 @@ import { getUserBaseCurrency, convertToUserBaseCurrency } from '@/lib/currency-c
 import { formatTimeInExpenseWindowTimeZone, getExpenseWindowStatus } from '@/lib/expense-window';
 import { getExpenseWindowForOrganisation } from '@/lib/expense-window-settings';
 import { toDecimal, gt, isPositive, moneyToString, toMoney2dp } from '@/lib/money';
-import { getOrganisationApprovedBalance, getOrganisationAvailableBalance } from '@/lib/balance';
-import { getOverdueUnreceiptedApprovals } from '@/lib/receipt-compliance';
+import { approvalFundsError, getOrganisationApprovedBalance, getOrganisationAvailableBalance } from '@/lib/balance';
+import { getAccountOverdueReceipts } from '@/lib/receipt-compliance';
+import { isRecordNotFound, lockAccount, LOCK_TX } from '@/lib/account-lock';
+import { getHolderPhones } from '@/lib/account-holders';
 import {
     assertMoneyBearingOrganisation,
     canRecordDeposit,
@@ -435,20 +437,19 @@ export async function POST(request: Request) {
             );
         }
 
-        // Leaders with an expense request approved on/after the receipt
-        // enforcement start date that is more than 24 hours old and still has no
-        // uploaded receipt are blocked from submitting new requests.
+        // While the account has an approved withdrawal more than 24 hours old
+        // with no uploaded receipt, none of its holders can submit new requests.
         if (isLeader) {
-            const overdueApprovals = await getOverdueUnreceiptedApprovals(session.user.id, organisationId);
+            const overdueApprovals = await getAccountOverdueReceipts(organisationId, session.user.id);
 
             if (overdueApprovals.length > 0) {
                 const list = overdueApprovals
-                    .map((t) => `"${t.description}" (${moneyToString(toDecimal(t.amount))})`)
+                    .map((t) => `"${t.description}" (${moneyToString(toDecimal(t.amount))}${t.requestedBy.id === session.user.id ? '' : `, requested by ${t.requestedBy.name || 'another holder'}`})`)
                     .join(', ');
 
                 return NextResponse.json(
                     {
-                        error: `You have ${overdueApprovals.length} approved expense request${overdueApprovals.length > 1 ? 's' : ''} older than 24 hours without an uploaded receipt: ${list}. Please upload the receipt(s) before making new requests.`,
+                        error: `This account has ${overdueApprovals.length} approved expense request${overdueApprovals.length > 1 ? 's' : ''} older than 24 hours without an uploaded receipt: ${list}. Please upload the receipt(s) before making new requests.`,
                         overdueReceiptTransactionIds: overdueApprovals.map((t) => t.id),
                     },
                     { status: 400 }
@@ -489,27 +490,6 @@ export async function POST(request: Request) {
             return new NextResponse('You cannot record deposits. Please contact a manager.', { status: 403 });
         }
 
-        // Balance check for operating accounts only — special projects have no spendable balance.
-        // Uses available balance (approved minus all existing pending requests) so that
-        // two simultaneous pending requests cannot together exceed the actual balance.
-        if (type === 'EXPENSE' && hasAccountBalance(organisation.accountType)) {
-            const availableBalance = await getOrganisationAvailableBalance(organisationId);
-
-            if (!isPositive(availableBalance)) {
-                return NextResponse.json(
-                    { error: 'This account does not have sufficient balance. Withdrawal requests cannot be made when the balance is fully committed.' },
-                    { status: 400 }
-                );
-            }
-
-            if (gt(amountDec, availableBalance)) {
-                return NextResponse.json(
-                    { error: `Insufficient balance. The available balance after pending requests is ${moneyToString(availableBalance)}. You cannot request more than this amount.` },
-                    { status: 400 }
-                );
-            }
-        }
-
         const createData = {
             id: crypto.randomUUID(),
             type,
@@ -531,17 +511,54 @@ export async function POST(request: Request) {
             ...(clientTransactionId ? { clientTransactionId } : {}),
         };
 
-        const transaction = await (clientTransactionId
-            ? prisma.transaction.upsert({
-                where: { clientTransactionId },
-                update: {},
-                create: createData,
-                include: { organisation: true, currency: true },
-            })
-            : prisma.transaction.create({
-                data: createData,
-                include: { organisation: true, currency: true },
-            }));
+        // The balance check and the insert run under one account lock. Holders of
+        // a joint account can submit at the same moment; the second request waits
+        // here and then sees the first as pending, so together they cannot exceed
+        // the balance.
+        const outcome = await prisma.$transaction(async (tx) => {
+            await lockAccount(tx, organisationId);
+
+            // A retry that raced its original gets here once the original has
+            // committed. Return that row rather than checking funds against it.
+            if (clientTransactionId) {
+                const existing = await tx.transaction.findUnique({
+                    where: { clientTransactionId },
+                    include: { organisation: true, currency: true },
+                });
+                if (existing) return { replay: existing };
+            }
+
+            // Operating accounts only: special projects have no spendable balance.
+            // Available balance is approved minus everything already pending.
+            if (type === 'EXPENSE' && hasAccountBalance(organisation.accountType)) {
+                const availableBalance = await getOrganisationAvailableBalance(organisationId, undefined, tx);
+
+                if (!isPositive(availableBalance)) {
+                    return { error: 'This account does not have sufficient balance. Withdrawal requests cannot be made when the balance is fully committed.' };
+                }
+
+                if (gt(amountDec, availableBalance)) {
+                    return { error: `Insufficient balance. The available balance after pending requests is ${moneyToString(availableBalance)}. You cannot request more than this amount.` };
+                }
+            }
+
+            const include = { organisation: true, currency: true } as const;
+            return {
+                created: await (clientTransactionId
+                    ? tx.transaction.upsert({ where: { clientTransactionId }, update: {}, create: createData, include })
+                    : tx.transaction.create({ data: createData, include })),
+            };
+        }, LOCK_TX);
+
+        if (outcome.error !== undefined) {
+            return NextResponse.json({ error: outcome.error }, { status: 400 });
+        }
+        if (outcome.replay) {
+            // Already audited and announced by the original request.
+            const balance = await getOrganisationApprovedBalance(outcome.replay.organisationId);
+            return NextResponse.json({ ...outcome.replay, newBalance: moneyToString(balance) });
+        }
+        const transaction = outcome.created;
 
         // Create Audit Log
         await prisma.auditLog.create({
@@ -598,44 +615,8 @@ export async function POST(request: Request) {
                 const alertType = type === 'INCOME' ? 'CREDIT' : 'DEBIT';
                 console.log(`[SMS] Processing ${alertType} alert for ${type.toLowerCase()} transaction in ${transaction.organisation.name}`);
                 
-                // Find the organisation leader based on organisation level
-                const leaderRole = transaction.organisation.level === 'DENOMINATION' ? 'DENOMINATION_LEADER' :
-                                  transaction.organisation.level === 'OVERSIGHT' ? 'OVERSIGHT_LEADER' :
-                                  transaction.organisation.level === 'CAMPUS' ? 'CAMPUS_LEADER' :
-                                  transaction.organisation.level === 'STREAM' ? 'STREAM_LEADER' :
-                                  'COUNCIL_LEADER';
-
-                console.log(`[SMS] Looking for ${leaderRole} in organisation ${transaction.organisationId}`);
-
-                // Get organisation leaders - this will find users with leader role even if they have other roles
-                const organisationLeaderRoles = await prisma.userRole.findMany({
-                    where: {
-                        role: leaderRole,
-                        organisationId: transaction.organisationId,
-                    },
-                    include: {
-                        user: {
-                            select: {
-                                phone: true,
-                                email: true,
-                                name: true,
-                                archived: true,
-                            },
-                        },
-                    },
-                });
-
-                // Filter active users, deduplicate by email
-                const leaders = organisationLeaderRoles
-                    .filter(ur => !ur.user.archived)
-                    .reduce((acc: { phone: string | null; email: string; name: string | null }[], ur) => {
-                        if (!acc.find(l => l.email === ur.user.email)) {
-                            acc.push({ phone: ur.user.phone, email: ur.user.email, name: ur.user.name });
-                        }
-                        return acc;
-                    }, []);
-
-                console.log(`[SMS] Found ${leaders.length} leader(s) for ${alertType} alert`);
+                // Every holder is alerted, each number once.
+                const holderPhones = await getHolderPhones(transaction.organisationId, transaction.organisation.level);
 
                 // Compute shared balance + formatted values once, reused for both the
                 // account-owner alert and the acting-admin confirmation below.
@@ -652,7 +633,7 @@ export async function POST(request: Request) {
                 const notifiedPhones = new Set<string>();
 
                 // 1) Alert the account owner (organisation leader) being credited/debited
-                if (leaders.length > 0) {
+                if (holderPhones.length > 0) {
                     // Generate appropriate alert message based on transaction type
                     let smsMessage: string;
                     if (type === 'INCOME') {
@@ -673,21 +654,15 @@ export async function POST(request: Request) {
                         });
                     }
 
-                    console.log(`[SMS] Sending ${alertType} alert to ${leaders.length} leader(s): ${smsMessage}`);
+                    console.log(`[SMS] Sending ${alertType} alert to ${holderPhones.length} holder(s): ${smsMessage}`);
 
-                    for (const leader of leaders) {
-                        try {
-                            if (leader.phone) {
-                                const sent = await sendSms({ to: leader.phone, message: smsMessage }).catch(() => false);
-                                console.log(`[SMS] ${alertType} alert to ${leader.phone}: ${sent ? 'SUCCESS' : 'FAILED'}`);
-                                notifiedPhones.add(leader.phone);
-                            }
-                        } catch (err) {
-                            console.error(`[SMS] Error sending ${alertType} alert to leader:`, err);
-                        }
+                    for (const phone of holderPhones) {
+                        const sent = await sendSms({ to: phone, message: smsMessage }).catch(() => false);
+                        console.log(`[SMS] ${alertType} alert to ${phone}: ${sent ? 'SUCCESS' : 'FAILED'}`);
+                        notifiedPhones.add(phone);
                     }
                 } else {
-                    console.log(`[SMS] No leaders with phone numbers found for ${alertType} alert`);
+                    console.log(`[SMS] No holders with phone numbers found for ${alertType} alert`);
                 }
 
                 // 2) Alert the admin who performed the crediting/debiting (confirmation)
@@ -931,7 +906,7 @@ export async function PATCH(request: Request) {
             where: { id },
             include: {
                 user: { select: { name: true, email: true } },
-                organisation: { select: { name: true } },
+                organisation: { select: { name: true, accountType: true } },
                 currency: { select: { code: true, symbol: true } },
             },
         });
@@ -957,21 +932,39 @@ export async function PATCH(request: Request) {
             return new NextResponse('Transaction already processed', { status: 400 });
         }
 
-        const updatedTransaction = await prisma.transaction.update({
-            where: { id },
-            data: {
-                status: action === 'approve' ? 'APPROVED' : 'REJECTED',
-                approvedBy: action === 'approve' ? session.user.id : null,
-                approvedAt: action === 'approve' ? new Date() : null,
-                rejectedBy: action === 'reject' ? session.user.id : null,
-                rejectedAt: action === 'reject' ? new Date() : null,
-                rejectionReason: action === 'reject' ? rejectionReason : null,
-                updatedAt: new Date(),
-            },
-            include: { organisation: true,
-                currency: true,
-            },
+        // Check funds and approve under one account lock, and only while the
+        // request is still pending, so simultaneous decisions cannot overdraw
+        // the account or overwrite each other.
+        const outcome = await prisma.$transaction(async (tx) => {
+            await lockAccount(tx, transaction.organisationId);
+            if (action === 'approve' && transaction.type === 'EXPENSE' && hasAccountBalance(transaction.organisation.accountType)) {
+                const fundsError = await approvalFundsError(tx, transaction, toDecimal(transaction.amount));
+                if (fundsError) return { error: fundsError };
+            }
+            const updated = await tx.transaction.update({
+                where: { id, status: 'PENDING' },
+                data: {
+                    status: action === 'approve' ? 'APPROVED' : 'REJECTED',
+                    approvedBy: action === 'approve' ? session.user.id : null,
+                    approvedAt: action === 'approve' ? new Date() : null,
+                    rejectedBy: action === 'reject' ? session.user.id : null,
+                    rejectedAt: action === 'reject' ? new Date() : null,
+                    rejectionReason: action === 'reject' ? rejectionReason : null,
+                    updatedAt: new Date(),
+                },
+                include: { organisation: true,
+                    currency: true,
+                },
+            });
+            return { updated };
+        }, LOCK_TX).catch((error: unknown) => {
+            if (isRecordNotFound(error)) return { error: 'Transaction already processed', updated: undefined };
+            throw error;
         });
+        if (outcome.updated === undefined) {
+            return NextResponse.json({ error: outcome.error }, { status: 400 });
+        }
+        const updatedTransaction = outcome.updated;
 
         // Audit Log
         await prisma.auditLog.create({

@@ -48,10 +48,10 @@ function NewTransactionPageContent() {
                 <div className="rounded-xl border border-border bg-card p-6">
                     <Alert variant="destructive"><AlertDescription>
                         <strong>Receipts required</strong><br />
-                        You have {n} approved withdrawal request{n > 1 ? 's' : ''} older than 24 hours without an uploaded receipt. Upload {n > 1 ? 'these receipts' : 'this receipt'} before making new requests:
+                        This account has {n} approved withdrawal request{n > 1 ? 's' : ''} older than 24 hours without an uploaded receipt. Any holder can upload {n > 1 ? 'them' : 'it'}. New requests open again once {n > 1 ? 'all are' : 'it is'} in:
                         <ul className="mt-2 list-disc pl-4 space-y-1">
                             {eligibility.overdueApprovals.map((t) => (
-                                <li key={t.id}>{t.description} — {APP_CURRENCY.symbol}{formatNumber(t.amount)}</li>
+                                <li key={t.id}>{t.description} — {APP_CURRENCY.symbol}{formatNumber(t.amount)}{t.requestedBy ? ` · requested by ${t.requestedBy}` : ''}</li>
                             ))}
                         </ul>
                     </AlertDescription></Alert>

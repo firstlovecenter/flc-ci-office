@@ -37,6 +37,13 @@ Welcome to the FLC Accounts documentation. This index provides quick access to a
 - UI components and filters
 - **Related**: [Audit Logging](./features/audit-logging.md), [Push Notifications](./features/push-notifications.md)
 
+### Joint Accounts
+**[Accounts with several holders](./features/joint-account-holders.md)**
+- Equal holders, added and removed one at a time
+- Missing receipts block the account, not the person
+- Account locking for every balance check
+- Holder endpoints, alerts, and the database tests
+
 ### Account Closure
 **[Closing an account](./features/account-closure.md)**
 - Funds disposition — transfer the remaining balance or withdraw it

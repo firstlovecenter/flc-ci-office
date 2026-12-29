@@ -104,6 +104,7 @@ export async function GET(request: Request) {
                             { role: 'DENOMINATION_ADMIN' },
                         ],
                     },
+                    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
                     include: {
                         user: {
                             select: {

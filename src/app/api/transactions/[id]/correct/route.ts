@@ -6,6 +6,7 @@ import { formatCurrency, formatNumber } from '@/lib/utils';
 import { toDecimal, moneyToString, toMoney2dp } from '@/lib/money';
 import { getOrganisationApprovedBalance } from '@/lib/balance';
 import { sendSms } from '@/lib/sms';
+import { getHolderPhones } from '@/lib/account-holders';
 import { generateCorrectionNotificationSms, generateOrganisationTransferSms, generateAdminTransactionAlertSms } from '@/lib/sms-templates';
 import crypto from 'crypto';
 
@@ -206,21 +207,11 @@ export async function POST(
 
             // Send SMS to old organisation leader
             try {
-                const oldLeaderRole = originalTransaction.organisation.level === 'DENOMINATION' ? 'DENOMINATION_LEADER' :
-                    originalTransaction.organisation.level === 'OVERSIGHT' ? 'OVERSIGHT_LEADER' :
-                    originalTransaction.organisation.level === 'CAMPUS' ? 'CAMPUS_LEADER' :
-                    originalTransaction.organisation.level === 'STREAM' ? 'STREAM_LEADER' :
-                    'COUNCIL_LEADER';
-
-                const oldLeaders = await prisma.userRole.findMany({
-                    where: { role: oldLeaderRole, organisationId: originalTransaction.organisationId },
-                    include: { user: { select: { phone: true, name: true, archived: true } } },
-                });
-
+                const oldHolderPhones = await getHolderPhones(originalTransaction.organisationId, originalTransaction.organisation.level);
                 const oldBalance = await getOrganisationApprovedBalance(originalTransaction.organisationId);
 
                 const currencySymbol = originalTransaction.currency?.symbol || '$';
-                for (const lr of oldLeaders.filter(ur => !ur.user.archived)) {
+                for (const phone of oldHolderPhones) {
                     const sms = generateOrganisationTransferSms({
                         transactionType: originalTransaction.type.toLowerCase(),
                         currency: currencySymbol,
@@ -230,30 +221,18 @@ export async function POST(
                         reason: reason || 'Church correction',
                         balance: formatNumber(moneyToString(oldBalance)),
                     });
-                    if (lr.user.phone) {
-                        await sendSms({ to: lr.user.phone!, message: sms }).catch(() => {});
-                        notifiedPhones.add(lr.user.phone);
-                    }
+                    await sendSms({ to: phone, message: sms }).catch(() => {});
+                    notifiedPhones.add(phone);
                 }
             } catch (e) { /* Don't fail on SMS */ }
 
             // Send SMS to new organisation leader
             try {
-                const newLeaderRole = targetOrganisation.level === 'DENOMINATION' ? 'DENOMINATION_LEADER' :
-                    targetOrganisation.level === 'OVERSIGHT' ? 'OVERSIGHT_LEADER' :
-                    targetOrganisation.level === 'CAMPUS' ? 'CAMPUS_LEADER' :
-                    targetOrganisation.level === 'STREAM' ? 'STREAM_LEADER' :
-                    'COUNCIL_LEADER';
-
-                const newLeaders = await prisma.userRole.findMany({
-                    where: { role: newLeaderRole, organisationId: targetOrganisationId },
-                    include: { user: { select: { phone: true, name: true, archived: true } } },
-                });
-
+                const newHolderPhones = await getHolderPhones(targetOrganisationId, targetOrganisation.level);
                 const newBalance = await getOrganisationApprovedBalance(targetOrganisationId);
 
                 const currencySymbol = originalTransaction.currency?.symbol || '$';
-                for (const lr of newLeaders.filter(ur => !ur.user.archived)) {
+                for (const phone of newHolderPhones) {
                     const sms = generateOrganisationTransferSms({
                         transactionType: originalTransaction.type.toLowerCase(),
                         currency: currencySymbol,
@@ -263,10 +242,8 @@ export async function POST(
                         reason: reason || 'Church correction',
                         balance: formatNumber(moneyToString(newBalance)),
                     });
-                    if (lr.user.phone) {
-                        await sendSms({ to: lr.user.phone!, message: sms }).catch(() => {});
-                        notifiedPhones.add(lr.user.phone);
-                    }
+                    await sendSms({ to: phone, message: sms }).catch(() => {});
+                    notifiedPhones.add(phone);
                 }
             } catch (e) { /* Don't fail on SMS */ }
 
@@ -372,26 +349,7 @@ export async function POST(
         // Send SMS notification to the organisation leader (account owner) and a
         // confirmation to the admin who performed the correction.
         try {
-            // Find the organisation leader based on organisation level
-            const leaderRole = originalTransaction.organisation.level === 'DENOMINATION' ? 'DENOMINATION_LEADER' :
-                              originalTransaction.organisation.level === 'OVERSIGHT' ? 'OVERSIGHT_LEADER' :
-                              originalTransaction.organisation.level === 'CAMPUS' ? 'CAMPUS_LEADER' :
-                              originalTransaction.organisation.level === 'STREAM' ? 'STREAM_LEADER' :
-                              'COUNCIL_LEADER';
-
-            const organisationLeaders = await prisma.userRole.findMany({
-                where: {
-                    role: leaderRole,
-                    organisationId: originalTransaction.organisationId,
-                },
-                include: {
-                    user: {
-                        select: { phone: true, name: true, archived: true },
-                    },
-                },
-            });
-
-            const activeLeaders = organisationLeaders.filter(ur => !ur.user.archived);
+            const holderPhones = await getHolderPhones(originalTransaction.organisationId, originalTransaction.organisation.level);
 
             // Compute balance + formatting once, reused for both the leader alert
             // and the acting-admin confirmation below.
@@ -401,7 +359,7 @@ export async function POST(
             const notifiedPhones = new Set<string>();
 
             // Alert the account owner(s)
-            if (activeLeaders.length > 0) {
+            if (holderPhones.length > 0) {
                 const correctionParams = {
                     transactionType: originalTransaction.type.toLowerCase(),
                     organisationName: originalTransaction.organisation.name,
@@ -415,11 +373,9 @@ export async function POST(
                 };
                 const smsMessage = await generateCorrectionNotificationSms(correctionParams);
 
-                for (const lr of activeLeaders) {
-                    if (lr.user.phone) {
-                        await sendSms({ to: lr.user.phone, message: smsMessage }).catch(() => {});
-                        notifiedPhones.add(lr.user.phone);
-                    }
+                for (const phone of holderPhones) {
+                    await sendSms({ to: phone, message: smsMessage }).catch(() => {});
+                    notifiedPhones.add(phone);
                 }
             }
 

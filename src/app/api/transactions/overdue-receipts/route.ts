@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { getApiSession } from '@/lib/auth';
-import { getOverdueUnreceiptedApprovals } from '@/lib/receipt-compliance';
+import { hasOrganisationAccess } from '@/lib/organisations';
+import { getAccountOverdueReceipts, getOwnOverdueReceipts } from '@/lib/receipt-compliance';
 
 // Force dynamic rendering - data is user specific
 export const dynamic = 'force-dynamic';
@@ -12,10 +13,18 @@ export async function GET(request: Request) {
         return new NextResponse('Unauthorized', { status: 401 });
     }
 
-    // Scoped to one account when given, so another account's outstanding
-    // receipts don't block this one.
+    // For one account: everything blocking it, whichever holder requested it, so
+    // the caller must have access to that account. Otherwise just their own.
     const organisationId = new URL(request.url).searchParams.get('organisationId');
-    const overdueApprovals = await getOverdueUnreceiptedApprovals(session.user.id, organisationId);
+    if (organisationId) {
+        const scopeId = session.user.activeUserRole?.organisationId || session.user.organisationId;
+        if (!(await hasOrganisationAccess({ role: session.user.role, organisationId: scopeId }, organisationId))) {
+            return new NextResponse('Forbidden', { status: 403 });
+        }
+    }
+    const overdueApprovals = organisationId
+        ? await getAccountOverdueReceipts(organisationId, session.user.id)
+        : await getOwnOverdueReceipts(session.user.id);
 
     return NextResponse.json(
         {
@@ -24,6 +33,7 @@ export async function GET(request: Request) {
                 description: t.description,
                 amount: t.amount,
                 approvedAt: t.approvedAt.toISOString(),
+                requestedBy: t.requestedBy.id === session.user.id ? null : t.requestedBy.name || 'another holder',
             })),
         },
         {

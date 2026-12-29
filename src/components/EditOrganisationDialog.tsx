@@ -14,6 +14,7 @@ import { formatOrganisationLevel } from '@/lib/utils';
 import { formatAccountType, isBankAccount } from '@/lib/org-model';
 import { APP_CURRENCY } from '@/lib/currency-constants';
 import type { FundsDisposition } from '@/lib/account-closure';
+import AccountHolders from '@/components/AccountHolders';
 import GraphMemberPicker, { type PickerSelection } from '@/components/GraphMemberPicker';
 
 type OrganisationLevel = 'DENOMINATION' | 'OVERSIGHT' | 'CAMPUS' | 'STREAM' | 'COUNCIL';
@@ -22,6 +23,8 @@ type AccountTypeOption = 'OPERATING' | 'SPECIAL_PROJECT';
 interface EditOrganisationDialogProps {
     open: boolean; onClose: () => void; organisation: any; organisations: any[];
     onSave: (updatedDept?: any) => void; onOrganisationClosed?: () => void;
+    /** An account's holders changed while the dialog stays open. */
+    onHoldersChanged?: () => void;
 }
 
 const ORG_UNIT_LEVELS: OrganisationLevel[] = ['DENOMINATION', 'OVERSIGHT', 'CAMPUS'];
@@ -34,7 +37,7 @@ type DestinationOption = { id: string; name: string; campusName?: string | null 
 const fmtMoney = (v: number | string) =>
     Number(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
-export default function EditOrganisationDialog({ open, onClose, organisation, organisations, onSave, onOrganisationClosed }: EditOrganisationDialogProps) {
+export default function EditOrganisationDialog({ open, onClose, organisation, organisations, onSave, onOrganisationClosed, onHoldersChanged }: EditOrganisationDialogProps) {
     const [name, setName] = useState('');
     const [level, setLevel] = useState<OrganisationLevel>('CAMPUS');
     const [parentId, setParentId] = useState('');
@@ -164,13 +167,12 @@ export default function EditOrganisationDialog({ open, onClose, organisation, or
                 publicFormEnabled: level === 'CAMPUS' ? publicFormEnabled : undefined,
                 accountType: editingAccount ? accountType : null,
             };
-            if (leaderSelection?.type === 'local') {
+            // An account's holders are managed on their own, by AccountHolders.
+            if (!editingAccount && leaderSelection?.type === 'local') {
                 payload.leaderId = leaderSelection.userId;
-            } else if (leaderSelection?.type === 'graph') {
+            } else if (!editingAccount && leaderSelection?.type === 'graph') {
                 payload.leaderGraphMemberId = leaderSelection.member.id;
                 payload.leaderGraphMember = leaderSelection.member;
-            } else if (editingAccount) {
-                payload.leaderId = null;
             }
             if (!editingAccount && ADMIN_LEVELS.includes(level)) {
                 if (adminSelection?.type === 'local') {
@@ -238,25 +240,34 @@ export default function EditOrganisationDialog({ open, onClose, organisation, or
                             </Select>
                         </div>
 
-                        <div className="space-y-1.5">
-                            <Label>{editingAccount ? 'Holder (Optional)' : 'Leader'}</Label>
-                            <GraphMemberPicker
-                                value={leaderSelection}
-                                onChange={setLeaderSelection}
+                        {editingAccount ? (organisation && open && (
+                            <AccountHolders
+                                key={organisation.id}
+                                accountId={organisation.id}
+                                accountName={organisation.name}
                                 localUsers={users}
-                                allowNone={editingAccount}
-                                noneLabel="No holder"
-                                placeholder={usersLoading ? 'Loading…' : 'Search CI Office or FLC Directory…'}
-                                disabled={usersLoading}
+                                usersLoading={usersLoading}
+                                onChanged={() => onHoldersChanged?.()}
                             />
-                            {currentLeader && (leaderSelection?.type !== 'local' || leaderSelection.userId !== currentLeader.id) && (
-                                <p className="text-xs text-warning">
-                                    {leaderSelection
-                                        ? "Warning: Changing this person will revoke the current person's access."
-                                        : "Warning: Removing this person will revoke the current person's access."}
-                                </p>
-                            )}
-                        </div>
+                        )) : (
+                            <div className="space-y-1.5">
+                                <Label>Leader</Label>
+                                <GraphMemberPicker
+                                    value={leaderSelection}
+                                    onChange={setLeaderSelection}
+                                    localUsers={users}
+                                    placeholder={usersLoading ? 'Loading…' : 'Search CI Office or FLC Directory…'}
+                                    disabled={usersLoading}
+                                />
+                                {currentLeader && (leaderSelection?.type !== 'local' || leaderSelection.userId !== currentLeader.id) && (
+                                    <p className="text-xs text-warning">
+                                        {leaderSelection
+                                            ? "Warning: Changing this person will revoke the current person's access."
+                                            : "Warning: Removing this person will revoke the current person's access."}
+                                    </p>
+                                )}
+                            </div>
+                        )}
 
                         {!editingAccount && ADMIN_LEVELS.includes(level) && (
                             <div className="space-y-1.5">

@@ -20,6 +20,8 @@ export interface OverdueApproval {
     description: string;
     amount: string;
     approvedAt: string;
+    /** Who requested it, when that was not the signed-in user. */
+    requestedBy: string | null;
 }
 
 export interface WithdrawalEligibility {
