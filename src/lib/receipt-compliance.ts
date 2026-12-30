@@ -22,6 +22,8 @@ export interface OverdueReceiptTransaction {
     description: string;
     amount: string;
     approvedAt: Date;
+    organisationId: string;
+    organisationName: string;
     requestedBy: { id: string; name: string | null };
 }
 
@@ -47,6 +49,8 @@ async function findOverdue(where: Prisma.TransactionWhereInput): Promise<Overdue
             description: true,
             amount: true,
             approvedAt: true,
+            organisationId: true,
+            organisation: { select: { name: true } },
             user: { select: { id: true, name: true } },
         },
         orderBy: { approvedAt: 'asc' },
@@ -57,8 +61,22 @@ async function findOverdue(where: Prisma.TransactionWhereInput): Promise<Overdue
         description: t.description,
         amount: t.amount.toString(),
         approvedAt: t.approvedAt as Date,
+        organisationId: t.organisationId,
+        organisationName: t.organisation.name,
         requestedBy: t.user,
     }));
+}
+
+/** All overdue unreceipted approved expenses across an admin's scope (null = global). */
+export async function getScopeOverdueReceipts(
+    organisationIds: string[] | null,
+    now: Date = new Date(),
+): Promise<OverdueReceiptTransaction[]> {
+    if (organisationIds !== null && organisationIds.length === 0) return [];
+    return findOverdue({
+        ...overdueWhere(now),
+        ...(organisationIds ? { organisationId: { in: organisationIds } } : {}),
+    });
 }
 
 /** One person's own overdue receipts, across every account. */

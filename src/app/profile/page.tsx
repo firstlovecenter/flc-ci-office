@@ -3,7 +3,7 @@
 import { useState, useEffect } from 'react';
 import { useSession } from 'next-auth/react';
 import { useRouter } from 'next/navigation';
-import { Loader2, Pencil, Save, X, RefreshCw } from 'lucide-react';
+import { Loader2, Pencil, Save, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Alert, AlertDescription } from '@/components/ui/alert';
@@ -37,13 +37,12 @@ function InfoTile({ label, children, fullWidth = false }: { label: string; child
 }
 
 export default function ProfilePage() {
-    const { data: session, update } = useSession();
+    const { data: session } = useSession();
     const router = useRouter();
     const [profile, setProfile] = useState<UserProfile | null>(null);
     const [loading, setLoading] = useState(true);
     const [editingPhone, setEditingPhone] = useState(false);
     const [saving, setSaving] = useState(false);
-    const [syncing, setSyncing] = useState(false);
     const [error, setError] = useState('');
     const [success, setSuccess] = useState('');
     const [phone, setPhone] = useState('');
@@ -62,25 +61,6 @@ export default function ProfilePage() {
             setPhone(data.phone || '');
         } catch { setError('Failed to load profile'); }
         finally { setLoading(false); }
-    };
-
-    const handleSync = async () => {
-        setSyncing(true);
-        setError('');
-        setSuccess('');
-        try {
-            const res = await fetch('/api/profile', { method: 'POST' });
-            const data = await res.json().catch(() => null);
-            if (!res.ok) throw new Error(data?.error || 'Failed to sync profile');
-            setProfile(data);
-            setPhone(data.phone || '');
-            setSuccess('Profile synced from FLC Directory.');
-            await update();
-        } catch (err: any) {
-            setError(err.message || 'Failed to sync profile');
-        } finally {
-            setSyncing(false);
-        }
     };
 
     const handleSavePhone = async () => {
@@ -129,11 +109,8 @@ export default function ProfilePage() {
                 <div className="min-w-0 flex-1">
                     <p className="text-[0.6875rem] font-medium uppercase tracking-[0.10em] text-muted-foreground mb-0.5">Account</p>
                     <h1 className="text-[1.625rem] sm:text-[1.875rem] font-semibold tracking-[-0.025em] text-foreground">Profile</h1>
-                    <p className="text-sm text-muted-foreground mt-0.75">Identity synced from the FLC Directory.</p>
+                    <p className="text-sm text-muted-foreground mt-0.75">Identity syncs automatically from the FLC Directory.</p>
                 </div>
-                <Button variant="outline" onClick={handleSync} disabled={syncing || saving}>
-                    {syncing ? <><Loader2 className="mr-1.5 h-4 w-4 animate-spin" />Syncing…</> : <><RefreshCw className="mr-1.5 h-4 w-4" />Sync from FLC</>}
-                </Button>
             </div>
 
             {/* Profile card */}

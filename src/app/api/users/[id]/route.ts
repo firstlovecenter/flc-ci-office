@@ -7,6 +7,7 @@ import { generateFirstRoleAssignmentEmail } from '@/lib/email-templates';
 import { canManageUser, canAssignRole, ROLE_HIERARCHY } from '@/lib/roles';
 import { getDescendantOrganisationIds } from '@/lib/organisations';
 import {
+    autoSyncUserFromGraph,
     FlcGraphError,
     getGraphMemberByEmailOrId,
     isFlcGraphConfigured,
@@ -113,10 +114,22 @@ export async function GET(
             }
         }
 
+        const flcAccessToken = await getFlcAccessToken(request);
+        const synced = await autoSyncUserFromGraph(user, flcAccessToken, {
+            select: {
+                name: true,
+                title: true,
+                image: true,
+                phone: true,
+                email: true,
+                graphMemberId: true,
+            },
+        });
+
         // Remove password from response
         const { password: _, ...userWithoutPassword } = user;
 
-        return NextResponse.json(userWithoutPassword);
+        return NextResponse.json(synced ? { ...userWithoutPassword, ...synced } : userWithoutPassword);
     } catch (error) {
         return NextResponse.json(
             { error: 'Failed to fetch user' },

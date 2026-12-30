@@ -86,6 +86,59 @@ export function isFlcGraphConfigured(): boolean {
   return getMemberGraphqlUrl() !== null;
 }
 
+const TITLE_RANK: Record<string, number> = {
+  pastor: 0,
+  ps: 0,
+  lp: 0,
+  reverend: 1,
+  rev: 1,
+  lr: 1,
+  apostle: 2,
+  bishop: 3,
+  mother: 3,
+  archbishop: 4,
+};
+
+function titleRank(title: string): number {
+  const key = title.trim().toLowerCase().replace(/\.+$/, '');
+  return Object.prototype.hasOwnProperty.call(TITLE_RANK, key) ? TITLE_RANK[key] : -1;
+}
+
+/**
+ * Picks the highest-ranked ecclesiastical title across `currentTitle` and the
+ * `title` array returned by the GraphQL API. Needed because upstream Neo4j
+ * returns `currentTitle: null` when `r.inactive` is null and `title` arrives
+ * in arbitrary order (often with "Pastor" first).
+ */
+export function pickHighestTitle(
+  currentTitle: string | null | undefined,
+  titles?: Array<{ name?: string | null } | null> | null,
+): string | null {
+  const candidates: string[] = [];
+  if (typeof currentTitle === 'string' && currentTitle.trim()) {
+    candidates.push(currentTitle.trim());
+  }
+  if (Array.isArray(titles)) {
+    for (const entry of titles) {
+      if (typeof entry?.name === 'string' && entry.name.trim()) {
+        candidates.push(entry.name.trim());
+      }
+    }
+  }
+  if (candidates.length === 0) return null;
+
+  let best = candidates[0];
+  let bestRank = titleRank(best);
+  for (let i = 1; i < candidates.length; i++) {
+    const rank = titleRank(candidates[i]);
+    if (rank > bestRank) {
+      best = candidates[i];
+      bestRank = rank;
+    }
+  }
+  return best;
+}
+
 export function normalizeGraphMember(raw: RawGraphMember | null | undefined): FlcGraphMember | null {
   if (!raw) return null;
 
@@ -103,10 +156,7 @@ export function normalizeGraphMember(raw: RawGraphMember | null | undefined): Fl
     [firstName, middleName, lastName].filter(Boolean).join(' ').trim() ||
     email;
 
-  const title =
-    (typeof raw.currentTitle === 'string' && raw.currentTitle.trim()) ||
-    (Array.isArray(raw.title) && typeof raw.title[0]?.name === 'string' && raw.title[0].name.trim()) ||
-    null;
+  const title = pickHighestTitle(raw.currentTitle, raw.title);
 
   const phoneNumber = typeof raw.phoneNumber === 'string' && raw.phoneNumber.trim()
     ? raw.phoneNumber.trim()
@@ -697,6 +747,124 @@ export async function syncLocalUserWithGraphMember<T = Awaited<ReturnType<typeof
   } as Parameters<typeof prisma.user.update>[0]);
 
   return { user: updated as T, emailConflict, changedFields };
+}
+
+export const GRAPH_USER_SYNC_TTL_MS = 5 * 60 * 1000;
+export const GRAPH_BATCH_SYNC_TTL_MS = 15 * 60 * 1000;
+
+export function isUserSyncStale(
+  user: { graphMemberId: string | null; updatedAt?: Date | string | null },
+  ttlMs: number = GRAPH_USER_SYNC_TTL_MS,
+): boolean {
+  if (!user.graphMemberId) return true;
+  if (!user.updatedAt) return true;
+  const updatedMs = user.updatedAt instanceof Date ? user.updatedAt.getTime() : Date.parse(user.updatedAt);
+  if (!Number.isFinite(updatedMs)) return true;
+  return Date.now() - updatedMs >= ttlMs;
+}
+
+export interface SyncedUserFields {
+  name: string | null;
+  title: string | null;
+  image: string | null;
+  phone: string | null;
+  email: string;
+  graphMemberId: string | null;
+}
+
+/**
+ * Automatically refreshes a single local user from the FLC Member Graph when
+ * their profile is stale (stateless TTL using Postgres `updatedAt`). Never
+ * throws — callers always fall back to the existing DB row.
+ */
+export async function autoSyncUserFromGraph<T = Awaited<ReturnType<typeof prisma.user.update>>>(
+  user: SyncableLocalUser & { updatedAt?: Date | string | null },
+  accessToken: string | null | undefined,
+  options: { ttlMs?: number; include?: Record<string, unknown>; select?: Record<string, unknown> } = {},
+): Promise<T | null> {
+  if (!isFlcGraphConfigured() || !accessToken?.trim()) return null;
+  if (!isUserSyncStale(user, options.ttlMs ?? GRAPH_USER_SYNC_TTL_MS)) return null;
+
+  try {
+    const member = await getGraphMemberByEmailOrId(
+      { id: user.graphMemberId ?? undefined, email: user.email },
+      accessToken,
+    );
+    if (!member) return null;
+    const { user: updated } = await syncLocalUserWithGraphMember<T>(user, member, {
+      include: options.include,
+      select: options.select,
+    });
+    return updated;
+  } catch (err) {
+    console.warn('[flc-graph] autoSyncUserFromGraph skipped:', err instanceof Error ? err.message : err);
+    return null;
+  }
+}
+
+/**
+ * Automatically refreshes up to 50 stale users in a single batch from the FLC
+ * Member Graph during `GET /api/users`. Returns a map of updated identity
+ * fields keyed by local Postgres `user.id`. Never throws.
+ */
+export async function autoSyncUsersBatchFromGraph(
+  users: Array<SyncableLocalUser & { updatedAt?: Date | string | null }>,
+  accessToken: string | null | undefined,
+  ttlMs: number = GRAPH_BATCH_SYNC_TTL_MS,
+): Promise<Map<string, SyncedUserFields>> {
+  const updates = new Map<string, SyncedUserFields>();
+  if (!isFlcGraphConfigured() || !accessToken?.trim()) return updates;
+
+  const stale = users.filter((u) => isUserSyncStale(u, ttlMs)).slice(0, BATCH_CHUNK_SIZE);
+  if (stale.length === 0) return updates;
+
+  try {
+    const ids = stale.map((u) => u.graphMemberId).filter((v): v is string => Boolean(v));
+    const emails = stale.filter((u) => !u.graphMemberId).map((u) => u.email.toLowerCase());
+    const phones = stale.filter((u) => !u.graphMemberId && u.phone).map((u) => u.phone as string);
+
+    const { byId, byEmail, byPhone } = await getGraphMembersByIdsAndEmails(
+      { ids, emails, phones },
+      accessToken,
+    );
+
+    for (const user of stale) {
+      let member = user.graphMemberId ? byId.get(user.graphMemberId) : undefined;
+      if (!member && !user.graphMemberId) {
+        member = byEmail.get(user.email.toLowerCase());
+      }
+      if (!member && !user.graphMemberId && user.phone) {
+        const key = normalizePhoneKey(user.phone);
+        const bucket = key ? byPhone.get(key) ?? [] : [];
+        if (bucket.length === 1) member = bucket[0];
+      }
+      if (!member) continue;
+
+      try {
+        const { user: updated } = await syncLocalUserWithGraphMember<SyncedUserFields>(
+          user,
+          member,
+          {
+            select: {
+              name: true,
+              title: true,
+              image: true,
+              phone: true,
+              email: true,
+              graphMemberId: true,
+            },
+          },
+        );
+        updates.set(user.id, updated);
+      } catch (err) {
+        console.warn('[flc-graph] autoSyncUsersBatchFromGraph row skipped:', err instanceof Error ? err.message : err);
+      }
+    }
+  } catch (err) {
+    console.warn('[flc-graph] autoSyncUsersBatchFromGraph skipped:', err instanceof Error ? err.message : err);
+  }
+
+  return updates;
 }
 
 export async function upsertUserFromGraphMember(member: FlcGraphMember) {

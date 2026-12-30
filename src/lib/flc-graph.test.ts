@@ -16,6 +16,9 @@ vi.mock('@/lib/prisma', () => ({
 
 import {
   normalizeGraphMember,
+  pickHighestTitle,
+  isUserSyncStale,
+  autoSyncUserFromGraph,
   normalizePhoneKey,
   getGraphMemberByEmailOrId,
   getGraphMembersByIdsAndEmails,
@@ -93,6 +96,13 @@ describe('flc-graph', () => {
       });
       expect(m?.title).toBe('Pastor');
       expect(m?.phone).toBeNull();
+    });
+
+    it('picks the highest ranked title when currentTitle is null or lower than title[]', () => {
+      expect(pickHighestTitle(null, [{ name: 'Pastor' }, { name: 'Bishop' }, { name: 'Reverend' }])).toBe('Bishop');
+      expect(pickHighestTitle(null, [{ name: 'Pastor' }, { name: 'Reverend' }])).toBe('Reverend');
+      expect(pickHighestTitle('Pastor', [{ name: 'Pastor' }, { name: 'Bishop' }])).toBe('Bishop');
+      expect(pickHighestTitle(null, [{ name: 'Elder' }])).toBe('Elder');
     });
 
     it('returns null when id or email is missing', () => {
@@ -491,6 +501,64 @@ describe('flc-graph', () => {
         ),
       ).rejects.toMatchObject({ status: 409, code: 'CONFLICT' });
       expect(mockUpdate).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('autoSyncUserFromGraph', () => {
+    it('detects stale users based on graphMemberId and updatedAt TTL', () => {
+      expect(isUserSyncStale({ graphMemberId: null, updatedAt: new Date() }, 60_000)).toBe(true);
+      expect(isUserSyncStale({ graphMemberId: 'g-1', updatedAt: null }, 60_000)).toBe(true);
+      expect(isUserSyncStale({ graphMemberId: 'g-1', updatedAt: new Date() }, 60_000)).toBe(false);
+      expect(isUserSyncStale({ graphMemberId: 'g-1', updatedAt: new Date(Date.now() - 120_000) }, 60_000)).toBe(true);
+    });
+
+    it('skips Graph fetch when user is fresh', async () => {
+      const fetchSpy = vi.fn();
+      vi.stubGlobal('fetch', fetchSpy);
+      const res = await autoSyncUserFromGraph(
+        { id: 'u-1', email: 'a@flc.org', phone: null, graphMemberId: 'g-1', updatedAt: new Date() },
+        'jwt',
+      );
+      expect(res).toBeNull();
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
+    it('syncs stale users and swallows Graph failures gracefully', async () => {
+      const fetchSpy = vi.fn().mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            data: {
+              members: [
+                {
+                  id: 'g-1',
+                  firstName: 'Peter',
+                  lastName: 'Onasis',
+                  currentTitle: null,
+                  title: [{ name: 'Pastor' }, { name: 'Bishop' }, { name: 'Reverend' }],
+                  email: 'peter@flc.org',
+                },
+              ],
+            },
+          }),
+          { status: 200 },
+        ),
+      );
+      vi.stubGlobal('fetch', fetchSpy);
+      mockFindFirst.mockResolvedValue(null);
+      mockUpdate.mockImplementation(async ({ data }) => ({ id: 'u-1', ...data }));
+
+      const updated = await autoSyncUserFromGraph<{ title: string | null }>(
+        { id: 'u-1', email: 'peter@flc.org', phone: null, graphMemberId: 'g-1', updatedAt: new Date(Date.now() - 600_000) },
+        'jwt',
+      );
+      expect(updated?.title).toBe('Bishop');
+
+      vi.stubGlobal('fetch', vi.fn().mockRejectedValueOnce(new Error('network down')));
+      const fallback = await autoSyncUserFromGraph(
+        { id: 'u-1', email: 'peter@flc.org', phone: null, graphMemberId: 'g-1', updatedAt: new Date(Date.now() - 600_000) },
+        'jwt',
+      );
+      expect(fallback).toBeNull();
     });
   });
 });

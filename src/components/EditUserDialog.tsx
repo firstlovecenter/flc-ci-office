@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import { Trash2, Loader2, RefreshCw } from 'lucide-react';
+import { Trash2, Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -22,46 +22,19 @@ interface EditUserDialogProps {
 export default function EditUserDialog({ open, onClose, user, onSave, onSuccess, onDelete, onArchive, currentUserId, currentUserRole }: EditUserDialogProps) {
     const { data: session } = useSession();
     const [phone, setPhone] = useState('');
-    const [syncing, setSyncing] = useState(false);
     const [deleting, setDeleting] = useState(false);
     const [confirmDelete, setConfirmDelete] = useState(false);
     const [confirmArchive, setConfirmArchive] = useState(false);
     const [archiving, setArchiving] = useState(false);
     const [error, setError] = useState('');
-    const [syncMessage, setSyncMessage] = useState('');
     const [saving, setSaving] = useState(false);
 
     useEffect(() => {
         if (user) {
             setPhone(user.phone || '');
             setError('');
-            setSyncMessage('');
         }
     }, [user, open]);
-
-    const handleSyncFromGraph = async () => {
-        if (!user?.id) return;
-        setSyncing(true);
-        setError('');
-        setSyncMessage('');
-        try {
-            const r = await fetch(`/api/users/${user.id}`, {
-                method: 'PATCH',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ syncFromGraph: true }),
-            });
-            const d = await r.json().catch(() => null);
-            if (!r.ok) throw new Error(d?.error || 'Failed to sync from FLC Directory');
-            if (d?.phone !== undefined) setPhone(d.phone || '');
-            setSyncMessage('Profile synced from FLC Directory.');
-            if (onSave) onSave();
-            if (onSuccess) onSuccess();
-        } catch (e: any) {
-            setError(e.message || 'Failed to sync from FLC Directory');
-        } finally {
-            setSyncing(false);
-        }
-    };
 
     const handleDeleteUser = async () => {
         if (!user?.id || !onDelete) return;
@@ -86,7 +59,6 @@ export default function EditUserDialog({ open, onClose, user, onSave, onSuccess,
         if (trimmedPhone === (user?.phone || '').trim()) { onClose(); return; }
         setSaving(true);
         setError('');
-        setSyncMessage('');
         try {
             const r = await fetch(`/api/users/${user.id}`, {
                 method: 'PUT',
@@ -112,7 +84,7 @@ export default function EditUserDialog({ open, onClose, user, onSave, onSuccess,
     const userRole = currentUserRole || session?.user?.role;
     const canDelete = userRole === 'SUPERADMIN' && user?.id !== userId;
     const canArchive = user?.id !== userId;
-    const busy = saving || syncing || deleting || archiving;
+    const busy = saving || deleting || archiving;
     const displayName = user ? `${user.title ? `${user.title} ` : ''}${user.name || user.email}` : '';
 
     return (
@@ -122,7 +94,6 @@ export default function EditUserDialog({ open, onClose, user, onSave, onSuccess,
                     <DialogHeader><DialogTitle>Edit user</DialogTitle></DialogHeader>
                     <div className="flex flex-col gap-4 py-2">
                         {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
-                        {syncMessage && <Alert variant="success"><AlertDescription>{syncMessage}</AlertDescription></Alert>}
 
                         {/* Read-only FLC Directory identity */}
                         <div className="flex flex-col items-center gap-3">
@@ -136,20 +107,9 @@ export default function EditUserDialog({ open, onClose, user, onSave, onSuccess,
                                 <p className="text-base font-semibold text-foreground">{displayName}</p>
                                 <p className="text-xs text-muted-foreground">{user?.email}</p>
                                 <p className="text-[11px] text-muted-foreground mt-1">
-                                    Name, title, email, and photo are synced from the FLC Directory.
+                                    Name, title, email, and photo sync automatically from the FLC Directory.
                                 </p>
                             </div>
-                            <Button
-                                type="button"
-                                variant="outline"
-                                size="sm"
-                                onClick={handleSyncFromGraph}
-                                disabled={busy}
-                            >
-                                {syncing
-                                    ? <><Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />Syncing…</>
-                                    : <><RefreshCw className="mr-1.5 h-3.5 w-3.5" />Sync from FLC</>}
-                            </Button>
                         </div>
 
                         {/* Role assignments */}

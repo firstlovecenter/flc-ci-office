@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getApiSession, getFlcAccessToken } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 import {
+  autoSyncUserFromGraph,
   FlcGraphError,
   getGraphMemberByEmailOrId,
   isFlcGraphConfigured,
@@ -100,8 +101,8 @@ async function syncProfileFromGraph(req: NextRequest, userId: string) {
   return NextResponse.json({ ...updated, emailConflict });
 }
 
-// Get user profile
-export async function GET() {
+// Get user profile (automatically refreshes from FLC Member Graph when stale)
+export async function GET(req: NextRequest) {
   try {
     const session = await getApiSession();
 
@@ -118,7 +119,12 @@ export async function GET() {
       return new NextResponse('User not found', { status: 404 });
     }
 
-    return NextResponse.json(user);
+    const flcAccessToken = await getFlcAccessToken(req);
+    const refreshed = await autoSyncUserFromGraph(user, flcAccessToken, {
+      select: PROFILE_SELECT,
+    });
+
+    return NextResponse.json(refreshed ?? user);
   } catch {
     return new NextResponse('Internal Server Error', { status: 500 });
   }

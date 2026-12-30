@@ -4,6 +4,7 @@ import { getApiSession, getFlcAccessToken } from '@/lib/auth';
 import { getDescendantOrganisationIds } from '@/lib/organisations';
 import { validateRoleAssignment } from '@/lib/roleValidation';
 import {
+  autoSyncUsersBatchFromGraph,
   FlcGraphError,
   getGraphMemberByEmailOrId,
   isFlcGraphConfigured,
@@ -93,9 +94,13 @@ export async function GET(request: Request) {
             },
         });
 
+        const flcAccessToken = await getFlcAccessToken(request);
+        const syncedById = await autoSyncUsersBatchFromGraph(users, flcAccessToken);
+
         const safeUsers = users.map((user) => {
             const { password: _, ...rest } = user;
-            return rest;
+            const synced = syncedById.get(user.id);
+            return synced ? { ...rest, ...synced } : rest;
         });
 
         return NextResponse.json(safeUsers);

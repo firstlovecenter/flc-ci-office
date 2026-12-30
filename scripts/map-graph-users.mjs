@@ -64,6 +64,45 @@ function normalizePhoneKey(phone) {
   return digits.length > 9 ? digits.slice(-9) : digits;
 }
 
+const TITLE_RANK = {
+  pastor: 0,
+  ps: 0,
+  lp: 0,
+  reverend: 1,
+  rev: 1,
+  lr: 1,
+  apostle: 2,
+  bishop: 3,
+  mother: 3,
+  archbishop: 4,
+};
+
+function titleRank(title) {
+  const key = String(title || '').trim().toLowerCase().replace(/\.+$/, '');
+  return Object.prototype.hasOwnProperty.call(TITLE_RANK, key) ? TITLE_RANK[key] : -1;
+}
+
+function pickHighestTitle(currentTitle, titles) {
+  const candidates = [];
+  if (typeof currentTitle === 'string' && currentTitle.trim()) candidates.push(currentTitle.trim());
+  if (Array.isArray(titles)) {
+    for (const entry of titles) {
+      if (typeof entry?.name === 'string' && entry.name.trim()) candidates.push(entry.name.trim());
+    }
+  }
+  if (candidates.length === 0) return null;
+  let best = candidates[0];
+  let bestRank = titleRank(best);
+  for (let i = 1; i < candidates.length; i++) {
+    const rank = titleRank(candidates[i]);
+    if (rank > bestRank) {
+      best = candidates[i];
+      bestRank = rank;
+    }
+  }
+  return best;
+}
+
 function normalizeMember(raw) {
   if (!raw?.id || !raw?.email) return null;
   const firstName = typeof raw.firstName === 'string' ? raw.firstName.trim() : '';
@@ -74,10 +113,7 @@ function normalizeMember(raw) {
     (typeof raw.fullName === 'string' && raw.fullName.trim()) ||
     [firstName, middleName, lastName].filter(Boolean).join(' ').trim() ||
     email;
-  const title =
-    (typeof raw.currentTitle === 'string' && raw.currentTitle.trim()) ||
-    (Array.isArray(raw.title) && typeof raw.title[0]?.name === 'string' && raw.title[0].name.trim()) ||
-    null;
+  const title = pickHighestTitle(raw.currentTitle, raw.title);
   const phoneNumber = typeof raw.phoneNumber === 'string' && raw.phoneNumber.trim() ? raw.phoneNumber.trim() : null;
   const whatsappNumber = typeof raw.whatsappNumber === 'string' && raw.whatsappNumber.trim() ? raw.whatsappNumber.trim() : null;
   const image = typeof raw.pictureUrl === 'string' && raw.pictureUrl.trim() ? raw.pictureUrl.trim() : null;

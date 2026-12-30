@@ -1,7 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions, loadAuthClaimsForRequest } from '@/lib/auth';
-import { extractBearerToken, findActiveUserForFlcIdentity, verifyFlcBearerToken } from '@/lib/bearer-auth';
+import {
+  extractBearerToken,
+  findActiveUserForFlcIdentity,
+  verifyFlcBearerToken,
+} from '@/lib/bearer-auth';
+import { autoSyncUserFromGraph } from '@/lib/flc-graph';
 import { computePermissions } from '@/lib/permissions';
 import { getAppCurrency } from '@/lib/currency';
 import { prisma } from '@/lib/prisma';
@@ -16,6 +21,7 @@ export const dynamic = 'force-dynamic';
 export async function GET(request: NextRequest) {
   try {
     let dbUserId: string | null = null;
+    let flcBearerToken: string | null = null;
     const authHeader = request.headers.get('authorization');
 
     if (authHeader && /^bearer\s+/i.test(authHeader.trim())) {
@@ -35,6 +41,7 @@ export async function GET(request: NextRequest) {
         );
       }
       dbUserId = found.id;
+      flcBearerToken = token;
     } else {
       const session = await getServerSession(authOptions);
       if (!session?.user?.id) {
@@ -77,6 +84,12 @@ export async function GET(request: NextRequest) {
       );
     }
 
+    const syncedFields = flcBearerToken
+      ? await autoSyncUserFromGraph(dbUser, flcBearerToken, {
+          select: { name: true, title: true, email: true, phone: true, image: true, graphMemberId: true },
+        })
+      : null;
+
     const claims = await loadAuthClaimsForRequest(dbUser.id);
     const permissions = computePermissions(claims.role, claims.roles);
     const currency = await getAppCurrency();
@@ -86,11 +99,11 @@ export async function GET(request: NextRequest) {
         eligible: true,
         user: {
           id: dbUser.id,
-          name: dbUser.name,
-          title: dbUser.title,
-          email: dbUser.email,
-          phone: dbUser.phone,
-          image: dbUser.image,
+          name: syncedFields?.name ?? dbUser.name,
+          title: syncedFields ? syncedFields.title : dbUser.title,
+          email: syncedFields?.email ?? dbUser.email,
+          phone: syncedFields ? syncedFields.phone : dbUser.phone,
+          image: syncedFields ? syncedFields.image : dbUser.image,
           role: claims.role,
           roles: claims.roles,
           organisationId: claims.organisationId ?? null,
